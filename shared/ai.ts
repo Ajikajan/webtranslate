@@ -236,3 +236,164 @@ export function validateOcrPayload(
     languageHint,
   };
 }
+
+export const ALLOWED_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+
+export interface TranslatedImageBlock {
+  original: string;
+  translated: string;
+  /** Normalized bounding box [ymin, xmin, ymax, xmax] in range 0..1000 */
+  box_2d: [number, number, number, number];
+}
+
+export interface ImageTranslationResult {
+  detectedLanguage: string;
+  originalText: string;
+  translatedText: string;
+  blocks: TranslatedImageBlock[];
+}
+
+export type TranslateImageValidationResult =
+  | {
+      ok: true;
+      base64Data: string;
+      normalizedMime: string;
+      sourceLang: string;
+      targetLang: string;
+      tone: string;
+    }
+  | { ok: false; status: number; error: string };
+
+export function validateTranslateImagePayload(
+  body: unknown,
+  maxBase64Bytes = MAX_OCR_BASE64_BYTES,
+  limitLabel = "12 MB"
+): TranslateImageValidationResult {
+  if (!isPlainObject(body)) {
+    return { ok: false, status: 400, error: "Format permintaan tidak valid." };
+  }
+
+  const base64Data = typeof body.base64Data === "string" ? body.base64Data.trim() : "";
+  const mimeType = typeof body.mimeType === "string" ? body.mimeType.trim().toLowerCase() : "";
+  const sourceLang = sanitizeLangLabel(body.sourceLang) || "auto";
+  const targetLang = sanitizeLangLabel(body.targetLang);
+  const tone = sanitizeTone(body.tone);
+
+  if (!base64Data) {
+    return { ok: false, status: 400, error: "Gambar tidak boleh kosong." };
+  }
+  if (base64Data.length > maxBase64Bytes) {
+    return {
+      ok: false,
+      status: 413,
+      error: `Ukuran gambar terlalu besar (maksimal ${limitLabel}). Gunakan gambar lebih kecil atau ambil ulang.`,
+    };
+  }
+  if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Format gambar tidak didukung. Gunakan PNG, JPG, WEBP, atau GIF.",
+    };
+  }
+  if (!isValidBase64(base64Data)) {
+    return { ok: false, status: 400, error: "Data gambar base64 tidak valid." };
+  }
+  if (!targetLang) {
+    return { ok: false, status: 400, error: "Bahasa tujuan wajib dipilih." };
+  }
+
+  const normalizedMime = mimeType === "image/jpg" ? "image/jpeg" : mimeType;
+  return { ok: true, base64Data, normalizedMime, sourceLang, targetLang, tone };
+}
+
+export function buildTranslateImagePrompt(
+  sourceLang: string,
+  targetLang: string,
+  tone: string
+): string {
+  const toneGuide = TONE_GUIDES[sanitizeTone(tone)];
+  const srcPart =
+    !sourceLang || sourceLang === "auto"
+      ? "Automatically detect the language(s) in the image."
+      : `The source language is ${sourceLang}.`;
+
+  return [
+    "You are a visual OCR and professional translator (like Google Lens Translate).",
+    srcPart,
+    `Read every visible text region in the image and translate it into ${targetLang}.`,
+    toneGuide,
+    "Group text naturally by readable visual blocks (lines, signs, menu items, headings, or paragraphs).",
+    "For each block, return its exact bounding box box_2d as [ymin, xmin, ymax, xmax] normalized from 0 to 1000 relative to the image height and width.",
+    "Preserve reading order top-to-bottom, left-to-right.",
+    "If no readable text is present, return empty strings and an empty blocks array.",
+    "Return strictly valid JSON matching the requested schema.",
+  ].join(" ");
+}
+
+function clampCoord(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(1000, Math.round(num)));
+}
+
+export function normalizeImageTranslationResult(raw: unknown): ImageTranslationResult {
+  const obj = isPlainObject(raw) ? raw : {};
+  const detectedLanguage =
+    typeof obj.detectedLanguage === "string" ? obj.detectedLanguage.trim().slice(0, 80) : "";
+
+  const rawBlocks = Array.isArray(obj.blocks) ? obj.blocks.slice(0, 80) : [];
+  const blocks: TranslatedImageBlock[] = [];
+
+  for (const item of rawBlocks) {
+    if (!isPlainObject(item)) continue;
+    const original = typeof item.original === "string" ? item.original.trim() : "";
+    const translated = typeof item.translated === "string" ? item.translated.trim() : "";
+    if (!original && !translated) continue;
+    const box = Array.isArray(item.box_2d) && item.box_2d.length === 4 ? item.box_2d : null;
+    if (!box) continue;
+
+    const ymin = clampCoord(box[0]);
+    const xmin = clampCoord(box[1]);
+    const ymax = clampCoord(box[2]);
+    const xmax = clampCoord(box[3]);
+
+    if (ymax <= ymin + 4 || xmax <= xmin + 4) continue;
+
+    blocks.push({
+      original,
+      translated: translated || original,
+      box_2d: [ymin, xmin, ymax, xmax],
+    });
+  }
+
+  const originalText =
+    typeof obj.originalText === "string" && obj.originalText.trim()
+      ? obj.originalText.trim()
+      : blocks
+          .map((b) => b.original)
+          .filter(Boolean)
+          .join("\n");
+
+  const translatedText =
+    typeof obj.translatedText === "string" && obj.translatedText.trim()
+      ? obj.translatedText.trim()
+      : blocks
+          .map((b) => b.translated)
+          .filter(Boolean)
+          .join("\n");
+
+  return {
+    detectedLanguage,
+    originalText,
+    translatedText,
+    blocks,
+  };
+}
+

@@ -15,8 +15,11 @@ import {
   Plus,
   X,
   ArrowRight,
+  Camera,
+  FileText,
 } from "lucide-react";
 import LanguagePicker from "./LanguagePicker";
+import ImageScanTranslator from "./ImageScanTranslator";
 import {
   findLanguageByCode,
   resolveLanguageDisplay,
@@ -91,6 +94,7 @@ export default function TranslatorView({
   const [isListening, setIsListening] = useState(false);
   const [isExtractingDoc, setIsExtractingDoc] = useState(false);
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [mode, setMode] = useState<"text" | "scan">("text");
 
   const abortRef = useRef<AbortController | null>(null);
   const extraAbortRefs = useRef<Record<string, AbortController>>({});
@@ -456,13 +460,49 @@ export default function TranslatorView({
         </button>
       </div>
 
-      {/* Main Controls Row: Tone + Realtime Toggle */}
+      {/* Mode Switcher + Tone + Realtime Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div
-          role="radiogroup"
-          aria-label="Gaya terjemahan"
-          className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full"
-        >
+        <div className="flex flex-wrap items-center gap-2.5 max-w-full">
+          <div
+            role="tablist"
+            aria-label="Mode penerjemah"
+            className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "text"}
+              onClick={() => setMode("text")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                mode === "text"
+                  ? "bg-white text-slate-900 shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Teks & Dokumen
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "scan"}
+              onClick={() => setMode("scan")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                mode === "scan"
+                  ? "bg-white text-[#1D4ED8] shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              Scan Gambar
+            </button>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Gaya terjemahan"
+            className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full"
+          >
           {TONE_OPTIONS.map((opt) => (
             <button
               key={opt.id}
@@ -479,31 +519,52 @@ export default function TranslatorView({
               {opt.label}
             </button>
           ))}
+          </div>
         </div>
 
-        <div className="flex items-center gap-4">
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer select-none whitespace-nowrap">
-            <input
-              type="checkbox"
-              checked={realtimeEnabled}
-              onChange={(e) => setRealtimeEnabled(e.target.checked)}
-              className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
-            />
-            Terjemah Otomatis
-          </label>
+        {mode === "text" && (
+          <div className="flex items-center gap-4">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer select-none whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={realtimeEnabled}
+                onChange={(e) => setRealtimeEnabled(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+              />
+              Terjemah Otomatis
+            </label>
 
-          <button
-            type="button"
-            onClick={handleAddExtraTarget}
-            disabled={extraTargets.length >= 2}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Bandingkan Bahasa
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={handleAddExtraTarget}
+              disabled={extraTargets.length >= 2}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Bandingkan Bahasa
+            </button>
+          </div>
+        )}
       </div>
 
+      {mode === "scan" ? (
+        <ImageScanTranslator
+          sourceLang={sourceLang}
+          targetLang={targetLang}
+          tone={tone}
+          onSourceLangChange={setSourceLang}
+          onTargetLangChange={setTargetLang}
+          onSwapLanguages={handleSwap}
+          onSaveHistory={onSaveHistory}
+          onOpenInTextTranslator={({ sourceText: sText, translatedText: tText }) => {
+            setSourceText(sText);
+            setTranslatedText(tText);
+            lastTranslatedRef.current = `${sourceLang}|${targetLang}|${tone}|${sText.trim()}`;
+            setMode("text");
+          }}
+        />
+      ) : (
+        <>
       {/* Main Split Translation Workbench */}
       <div className="bg-white border border-slate-200 rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
         {/* Language Header Strip */}
@@ -859,6 +920,8 @@ export default function TranslatorView({
           </button>
         ))}
       </div>
+        </>
+      )}
     </section>
   );
 }

@@ -4,10 +4,13 @@ import {
   MAX_TRANSLATE_CHARS,
   NETLIFY_MAX_OCR_BASE64_BYTES,
   buildOcrPrompt,
+  buildTranslateImagePrompt,
   buildTranslateInstruction,
   getApiErrorInfo,
+  normalizeImageTranslationResult,
   sanitizeLangLabel,
   validateOcrPayload,
+  validateTranslateImagePayload,
   validateTranslatePayload,
 } from "./ai.ts";
 
@@ -92,4 +95,47 @@ test("instruction and OCR prompt builders preserve expected rules", () => {
   const ocr = buildOcrPrompt("markdown", "Indonesia");
   assert.match(ocr, /Markdown/);
   assert.match(ocr, /Indonesia/);
+
+  const imgPrompt = buildTranslateImagePrompt("auto", "Indonesia", "casual");
+  assert.match(imgPrompt, /box_2d/);
+  assert.match(imgPrompt, /Indonesia/);
 });
+
+test("validateTranslateImagePayload rejects PDFs and accepts valid images", () => {
+  const validBase64 = Buffer.from("fake-image").toString("base64");
+  const rejectPdf = validateTranslateImagePayload({
+    base64Data: validBase64,
+    mimeType: "application/pdf",
+    targetLang: "Indonesia",
+  });
+  assert.equal(rejectPdf.ok, false);
+
+  const ok = validateTranslateImagePayload({
+    base64Data: validBase64,
+    mimeType: "image/jpg",
+    targetLang: "Indonesia",
+    tone: "natural",
+  });
+  assert.equal(ok.ok, true);
+  if (ok.ok) {
+    assert.equal(ok.normalizedMime, "image/jpeg");
+    assert.equal(ok.sourceLang, "auto");
+  }
+});
+
+test("normalizeImageTranslationResult clamps coordinates and filters invalid boxes", () => {
+  const normalized = normalizeImageTranslationResult({
+    detectedLanguage: "Jepang",
+    blocks: [
+      { original: "出口", translated: "Keluar", box_2d: [-20, 100, 200, 1200] },
+      { original: "bad", translated: "bad", box_2d: [300, 100, 300, 200] },
+      { original: "", translated: "", box_2d: [10, 10, 50, 50] },
+    ],
+  });
+  assert.equal(normalized.detectedLanguage, "Jepang");
+  assert.equal(normalized.blocks.length, 1);
+  assert.deepEqual(normalized.blocks[0].box_2d, [0, 100, 200, 1000]);
+  assert.equal(normalized.originalText, "出口");
+  assert.equal(normalized.translatedText, "Keluar");
+});
+

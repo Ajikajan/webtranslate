@@ -13,10 +13,13 @@ import {
   GEMINI_MODEL,
   MAX_OCR_BASE64_BYTES,
   buildOcrPrompt,
+  buildTranslateImagePrompt,
   buildTranslateInstruction,
   getApiErrorInfo,
   isValidBase64,
+  normalizeImageTranslationResult,
   validateOcrPayload,
+  validateTranslateImagePayload,
   validateTranslatePayload,
 } from "./shared/ai.ts";
 
@@ -216,6 +219,95 @@ async function startServer() {
 
       res.setHeader("Cache-Control", "no-store");
       res.json({ text: interaction.output_text || "" });
+    } catch (err) {
+      const info = getApiErrorInfo(err, Boolean(process.env.GEMINI_API_KEY), MISSING_KEY_MSG);
+      res.status(info.status).json({ error: info.message });
+    }
+  });
+
+  // Google Scan / Lens style visual image translation with bounding boxes
+  app.post("/api/translate-image", async (req: Request, res: Response) => {
+    const parsed = validateTranslateImagePayload(req.body, MAX_OCR_BASE64_BYTES, "12 MB");
+    if (!parsed.ok) {
+      res.status(parsed.status).json({ error: parsed.error });
+      return;
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({ error: MISSING_KEY_MSG });
+      return;
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: GEMINI_MODEL,
+        input: [
+          {
+            type: "image",
+            mime_type: parsed.normalizedMime,
+            data: parsed.base64Data,
+          },
+          {
+            type: "text",
+            text: buildTranslateImagePrompt(parsed.sourceLang, parsed.targetLang, parsed.tone),
+          },
+        ],
+        generation_config: { thinking_level: "low" },
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              detectedLanguage: {
+                type: "string",
+                description:
+                  "Detected primary source language name in Indonesian (e.g., Jepang, Inggris, Korea, Arab, Mandarin).",
+              },
+              originalText: {
+                type: "string",
+                description: "All extracted visible text from the image in reading order.",
+              },
+              translatedText: {
+                type: "string",
+                description: "Full translation of the extracted text in reading order.",
+              },
+              blocks: {
+                type: "array",
+                description: "Detected visual text regions with bounding boxes normalized 0..1000.",
+                items: {
+                  type: "object",
+                  properties: {
+                    original: { type: "string", description: "Original text inside this visual block." },
+                    translated: { type: "string", description: "Translated text for this visual block." },
+                    box_2d: {
+                      type: "array",
+                      description: "Bounding box as [ymin, xmin, ymax, xmax] normalized from 0 to 1000.",
+                      items: { type: "number" },
+                    },
+                  },
+                  required: ["original", "translated", "box_2d"],
+                },
+              },
+            },
+            required: ["detectedLanguage", "originalText", "translatedText", "blocks"],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim() || "{}";
+      let rawJson: unknown = {};
+      try {
+        rawJson = JSON.parse(rawText);
+      } catch {
+        res.status(502).json({
+          error: "Hasil scan gambar tidak dapat dibaca. Coba foto ulang lebih jelas.",
+        });
+        return;
+      }
+
+      res.setHeader("Cache-Control", "no-store");
+      res.json(normalizeImageTranslationResult(rawJson));
     } catch (err) {
       const info = getApiErrorInfo(err, Boolean(process.env.GEMINI_API_KEY), MISSING_KEY_MSG);
       res.status(info.status).json({ error: info.message });
