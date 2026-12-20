@@ -1,0 +1,238 @@
+export const MAX_TRANSLATE_CHARS = 25000;
+export const MAX_OCR_BASE64_BYTES = 18 * 1024 * 1024; // ~13 MB binary on Express/Render
+export const NETLIFY_MAX_OCR_BASE64_BYTES = Math.floor(5.4 * 1024 * 1024); // ~4 MB binary (safe under Netlify's 6 MB payload limit)
+
+export const GEMINI_MODEL = "gemini-3.5-flash-lite";
+
+export const TONE_GUIDES: Record<string, string> = {
+  natural:
+    "Translate naturally and idiomatically, preserving original meaning, nuance, paragraph breaks, and formatting.",
+  formal:
+    "Translate using polished, respectful, formal register appropriate for official documents and polite correspondence.",
+  casual:
+    "Translate using relaxed, everyday conversational language suitable for friendly chats and social media.",
+  academic:
+    "Translate with precise, objective academic terminology suitable for papers, journals, and technical writing.",
+  business:
+    "Translate with crisp, professional business tone suitable for emails, proposals, and executive presentations.",
+};
+
+export const ALLOWED_OCR_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "application/pdf",
+]);
+
+const BASE64_PATTERN = /^[A-Za-z0-9+/=]+$/;
+
+export function sanitizeLangLabel(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[\r\n\t<>`]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+}
+
+export function sanitizeTone(raw: unknown): string {
+  if (typeof raw !== "string") return "natural";
+  return Object.prototype.hasOwnProperty.call(TONE_GUIDES, raw) ? raw : "natural";
+}
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isValidBase64(raw: string): boolean {
+  if (!raw || raw.length % 4 !== 0) return false;
+  return BASE64_PATTERN.test(raw);
+}
+
+export function getApiErrorInfo(
+  err: unknown,
+  hasApiKey: boolean,
+  missingKeyMessage = "Kunci API Gemini belum tersedia di environment server (GEMINI_API_KEY)."
+): { status: number; message: string } {
+  const anyErr = err as { status?: number; statusCode?: number; message?: string };
+  const status = Number(anyErr?.status || anyErr?.statusCode || 500);
+  const rawMessage =
+    typeof anyErr?.message === "string"
+      ? anyErr.message
+      : "Terjadi kesalahan pada server terjemahan.";
+
+  if (!hasApiKey) {
+    return { status: 500, message: missingKeyMessage };
+  }
+  if (
+    status === 403 ||
+    rawMessage.includes("PERMISSION_DENIED") ||
+    rawMessage.includes("API_KEY_INVALID")
+  ) {
+    return {
+      status: status === 403 ? 403 : 400,
+      message: "API key tidak valid atau ditolak. Silakan periksa konfigurasi GEMINI_API_KEY di server.",
+    };
+  }
+  if (status === 429 || rawMessage.includes("RESOURCE_EXHAUSTED")) {
+    return {
+      status: 429,
+      message: "Kuota API sementara tercapai. Tunggu sebentar lalu coba lagi.",
+    };
+  }
+  return {
+    status: status >= 400 && status < 600 ? status : 500,
+    message: rawMessage.replace(/(AIza[0-9A-Za-z\-_]+)/g, "[redacted]").slice(0, 300),
+  };
+}
+
+export function buildTranslateInstruction(
+  sourceLang: string,
+  targetLang: string,
+  tone: string,
+  detectMode: boolean
+): string {
+  const toneGuide = TONE_GUIDES[sanitizeTone(tone)];
+  const srcPart =
+    !sourceLang || sourceLang === "auto"
+      ? "Automatically detect the source language of the input text."
+      : `The source language is ${sourceLang}.`;
+
+  if (detectMode) {
+    return [
+      "You are an expert professional translator covering every language and dialect in the world.",
+      srcPart,
+      `Target language: ${targetLang}.`,
+      toneGuide,
+      "Preserve line breaks, markdown structure, numbers, URLs, and code blocks faithfully.",
+      "Do not add explanations, notes, quotes, or commentary outside the translation.",
+    ].join(" ");
+  }
+
+  return [
+    "You are an expert professional translator covering every language and dialect in the world.",
+    srcPart,
+    `Translate the user's text directly into ${targetLang}.`,
+    toneGuide,
+    "Preserve line breaks, markdown structure, bullet lists, numbers, URLs, and placeholders faithfully.",
+    "Output ONLY the translated text with no preamble, no quotes around the whole answer, and no extra commentary.",
+  ].join(" ");
+}
+
+export function buildOcrPrompt(
+  outputFormat: "text" | "markdown",
+  languageHint: string
+): string {
+  return [
+    "Extract all visible text from this file accurately, preserving reading order, headings, lists, and tables.",
+    outputFormat === "markdown"
+      ? "Format the extracted output as clean Markdown (use # for headings, | tables | for tabular data, and - for bullet lists)."
+      : "Format the extracted output as clean plain text with natural paragraph breaks and line breaks.",
+    languageHint ? `Language hint: ${languageHint}.` : "",
+    "Output ONLY the extracted text without intro or commentary.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export type TranslateValidationResult =
+  | {
+      ok: true;
+      text: string;
+      sourceLang: string;
+      targetLang: string;
+      tone: string;
+    }
+  | { ok: false; status: number; error: string };
+
+export function validateTranslatePayload(body: unknown): TranslateValidationResult {
+  if (!isPlainObject(body)) {
+    return { ok: false, status: 400, error: "Format permintaan tidak valid." };
+  }
+
+  const text = typeof body.text === "string" ? body.text : "";
+  const sourceLang = sanitizeLangLabel(body.sourceLang) || "auto";
+  const targetLang = sanitizeLangLabel(body.targetLang);
+  const tone = sanitizeTone(body.tone);
+
+  if (!text.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Teks yang akan diterjemahkan tidak boleh kosong.",
+    };
+  }
+  if (text.length > MAX_TRANSLATE_CHARS) {
+    return {
+      ok: false,
+      status: 400,
+      error: `Teks terlalu panjang (maksimal ${MAX_TRANSLATE_CHARS.toLocaleString("id-ID")} karakter per permintaan).`,
+    };
+  }
+  if (!targetLang) {
+    return { ok: false, status: 400, error: "Bahasa tujuan wajib dipilih." };
+  }
+
+  return { ok: true, text, sourceLang, targetLang, tone };
+}
+
+export type OcrValidationResult =
+  | {
+      ok: true;
+      base64Data: string;
+      normalizedMime: string;
+      blockType: "document" | "image";
+      outputFormat: "text" | "markdown";
+      languageHint: string;
+    }
+  | { ok: false; status: number; error: string };
+
+export function validateOcrPayload(
+  body: unknown,
+  maxBase64Bytes = MAX_OCR_BASE64_BYTES,
+  limitLabel = "12 MB"
+): OcrValidationResult {
+  if (!isPlainObject(body)) {
+    return { ok: false, status: 400, error: "Format permintaan tidak valid." };
+  }
+
+  const base64Data = typeof body.base64Data === "string" ? body.base64Data.trim() : "";
+  const mimeType = typeof body.mimeType === "string" ? body.mimeType.trim().toLowerCase() : "";
+  const outputFormat = body.outputFormat === "markdown" ? "markdown" : "text";
+  const languageHint = sanitizeLangLabel(body.languageHint);
+
+  if (!base64Data) {
+    return { ok: false, status: 400, error: "Data file tidak boleh kosong." };
+  }
+  if (base64Data.length > maxBase64Bytes) {
+    return {
+      ok: false,
+      status: 413,
+      error: `Ukuran file terlalu besar untuk OCR di server ini (maksimal ${limitLabel}). Kompres atau bagi halaman file terlebih dahulu.`,
+    };
+  }
+  if (!ALLOWED_OCR_MIMES.has(mimeType)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Format file tidak didukung untuk OCR. Gunakan PNG, JPG, WEBP, GIF, atau PDF.",
+    };
+  }
+  if (!isValidBase64(base64Data)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Data file base64 tidak valid.",
+    };
+  }
+
+  const normalizedMime = mimeType === "image/jpg" ? "image/jpeg" : mimeType;
+  const blockType = normalizedMime === "application/pdf" ? "document" : "image";
+
+  return {
+    ok: true,
+    base64Data,
+    normalizedMime,
+    blockType,
+    outputFormat,
+    languageHint,
+  };
+}

@@ -81,7 +81,32 @@ async function runServerOcr(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ base64Data, mimeType, outputFormat }),
   });
-  const data = await res.json();
+
+  if (res.status === 413) {
+    let customMessage = "";
+    try {
+      const errBody = await res.json();
+      if (errBody?.error) customMessage = String(errBody.error);
+    } catch {
+      // non-JSON 413 from hosting edge
+    }
+    throw new Error(
+      customMessage ||
+        "Ukuran file terlalu besar untuk OCR di server ini (maksimal ~4 MB di Netlify). Kompres atau bagi halaman file terlebih dahulu."
+    );
+  }
+
+  let data: { text?: string; error?: string } | null = null;
+  try {
+    data = (await res.json()) as { text?: string; error?: string };
+  } catch {
+    throw new Error(
+      res.ok
+        ? "Respons OCR dari server tidak valid."
+        : "Gagal menjalankan OCR pada server. Coba lagi beberapa saat."
+    );
+  }
+
   if (!res.ok) throw new Error(data?.error || "Gagal menjalankan OCR pada server.");
   return String(data?.text || "");
 }
