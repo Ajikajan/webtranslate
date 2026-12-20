@@ -1,0 +1,6 @@
+{
+  "name": "VerbaFile",
+  "description": "Penerjemah seluruh bahasa dunia secara realtime dan studio konversi file modern lengkap (PDF, Word, Excel, PowerPoint, Gambar, Data, dan Arsip).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
