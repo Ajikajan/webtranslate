@@ -1,8 +1,10 @@
 import { GoogleGenAI } from "@google/genai";
 import {
   GEMINI_MODEL,
+  buildTranslateInput,
   buildTranslateInstruction,
   getApiErrorInfo,
+  streamWithFirstTokenHedge,
   validateTranslatePayload,
 } from "../../shared/ai.ts";
 
@@ -97,8 +99,12 @@ export default async (req: Request): Promise<Response> => {
         }
       };
 
+      const wrappedInput = buildTranslateInput(parsed.text, parsed.sourceLang, parsed.targetLang);
+      const outerAbort = new AbortController();
+
       const onAbort = () => {
         closed = true;
+        outerAbort.abort();
         try {
           controller.close();
         } catch {
@@ -110,26 +116,37 @@ export default async (req: Request): Promise<Response> => {
       safeEnqueue(": ok\n\n");
 
       try {
-        const aiStream = await ai.interactions.create({
-          model: GEMINI_MODEL,
-          input: parsed.text,
-          system_instruction: systemInstruction,
-          stream: true,
-          store: false,
-        });
-
-        let sentAnyText = false;
-        for await (const event of aiStream) {
-          if (closed || req.signal.aborted) break;
-          if (
-            event.event_type === "step.delta" &&
-            event.delta?.type === "text" &&
-            event.delta.text
-          ) {
-            sentAnyText = true;
-            safeEnqueue(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
+        const sentAnyText = await streamWithFirstTokenHedge(
+          async (signal) => {
+            const aiStream = await ai.interactions.create({
+              model: GEMINI_MODEL,
+              input: wrappedInput,
+              system_instruction: systemInstruction,
+              stream: true,
+              store: false,
+            });
+            return (async function* () {
+              for await (const event of aiStream) {
+                if (signal.aborted || closed || req.signal.aborted) break;
+                if (
+                  event.event_type === "step.delta" &&
+                  event.delta?.type === "text" &&
+                  event.delta.text
+                ) {
+                  yield event.delta.text;
+                }
+              }
+            })();
+          },
+          (delta) => {
+            safeEnqueue(`data: ${JSON.stringify({ delta })}\n\n`);
+          },
+          {
+            hedgeAfterMs: 1800,
+            enableHedge: parsed.text.length <= 4000,
+            outerSignal: outerAbort.signal,
           }
-        }
+        );
 
         if (!closed && !req.signal.aborted) {
           if (!sentAnyText) {

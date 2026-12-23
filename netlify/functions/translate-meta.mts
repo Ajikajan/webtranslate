@@ -1,8 +1,10 @@
 import { GoogleGenAI } from "@google/genai";
 import {
   GEMINI_MODEL,
+  buildTranslateInput,
   buildTranslateInstruction,
   getApiErrorInfo,
+  stripWrappingTextTags,
   validateTranslatePayload,
 } from "../../shared/ai.ts";
 
@@ -56,14 +58,13 @@ export default async (req: Request): Promise<Response> => {
   try {
     const interaction = await ai.interactions.create({
       model: GEMINI_MODEL,
-      input: parsed.text,
+      input: buildTranslateInput(parsed.text, parsed.sourceLang, parsed.targetLang),
       system_instruction: buildTranslateInstruction(
         parsed.sourceLang,
         parsed.targetLang,
         parsed.tone,
         true
       ),
-      generation_config: { thinking_level: "minimal" },
       store: false,
       response_format: {
         type: "text",
@@ -94,7 +95,8 @@ export default async (req: Request): Promise<Response> => {
     return new Response(
       JSON.stringify({
         detectedLanguage: typeof result.detectedLanguage === "string" ? result.detectedLanguage : "",
-        translation: typeof result.translation === "string" ? result.translation : "",
+        translation:
+          typeof result.translation === "string" ? stripWrappingTextTags(result.translation) : "",
         romanization: typeof result.romanization === "string" ? result.romanization : "",
       }),
       { status: 200, headers: JSON_HEADERS }

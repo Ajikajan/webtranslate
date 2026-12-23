@@ -25,6 +25,7 @@ import {
   SAMPLE_PHRASES,
 } from "../data/languages";
 import { extractDocumentTextForTranslator, textToDocxBlob, textToPdfBlob } from "../utils/converters/docHelpers";
+import { stripWrappingTextTags } from "../../shared/ai";
 import type { TranslationHistoryItem } from "../utils/history";
 
 type ToneKey = "natural" | "formal" | "casual" | "academic" | "business";
@@ -169,7 +170,7 @@ export default function TranslatorView({
           if (payload.error) throw new Error(payload.error);
           if (payload.delta) {
             accumulated += payload.delta;
-            onChunk(accumulated);
+            onChunk(stripWrappingTextTags(accumulated));
           }
         }
       };
@@ -187,7 +188,7 @@ export default function TranslatorView({
       if (buffer.trim()) {
         processEventBlock(buffer);
       }
-      return accumulated;
+      return stripWrappingTextTags(accumulated);
     },
     []
   );

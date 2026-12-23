@@ -75,7 +75,7 @@ export default function ConverterView({
 
   // Tool options state
   const [targetFormat, setTargetFormat] = useState("");
-  const [quality, setQuality] = useState(0.82);
+  const [quality, setQuality] = useState(0.96);
   const [scale, setScale] = useState(2);
   const [maxWidth, setMaxWidth] = useState(1280);
   const [pageRange, setPageRange] = useState("all");

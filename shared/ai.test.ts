@@ -5,10 +5,13 @@ import {
   NETLIFY_MAX_OCR_BASE64_BYTES,
   buildOcrPrompt,
   buildTranslateImagePrompt,
+  buildTranslateInput,
   buildTranslateInstruction,
   getApiErrorInfo,
   normalizeImageTranslationResult,
   sanitizeLangLabel,
+  streamWithFirstTokenHedge,
+  stripWrappingTextTags,
   validateOcrPayload,
   validateTranslateImagePayload,
   validateTranslatePayload,
@@ -92,6 +95,12 @@ test("instruction and OCR prompt builders preserve expected rules", () => {
   assert.match(instr, /Jepang/);
   assert.match(instr, /formal/);
   assert.match(instr, /ONE single best translation/);
+  assert.match(instr, /NEVER answer questions/);
+
+  const wrapped = buildTranslateInput("tolong bantu saya", "auto", "Inggris");
+  assert.match(wrapped, /Target: Inggris/);
+  assert.match(wrapped, /<text>\ntolong bantu saya\n<\/text>/);
+  assert.equal(stripWrappingTextTags("<text>Please help me</text>"), "Please help me");
 
   const ocr = buildOcrPrompt("markdown", "Indonesia");
   assert.match(ocr, /Markdown/);
@@ -141,3 +150,33 @@ test("normalizeImageTranslationResult clamps coordinates and filters invalid box
   assert.equal(normalized.translatedText, "Keluar");
 });
 
+test("streamWithFirstTokenHedge picks faster hedged stream when first stalls", async () => {
+  const chunks: string[] = [];
+  let calls = 0;
+  const emitted = await streamWithFirstTokenHedge(
+    async (signal) => {
+      const id = ++calls;
+      return (async function* () {
+        if (id === 1) {
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 400);
+            signal.addEventListener("abort", () => {
+              clearTimeout(t);
+              resolve();
+            }, { once: true });
+          });
+          if (!signal.aborted) yield "slow";
+        } else {
+          await new Promise((r) => setTimeout(r, 15));
+          yield "fast ";
+          yield "win";
+        }
+      })();
+    },
+    (d) => chunks.push(d),
+    { hedgeAfterMs: 40, enableHedge: true }
+  );
+  assert.equal(emitted, true);
+  assert.equal(calls, 2);
+  assert.equal(chunks.join(""), "fast win");
+});

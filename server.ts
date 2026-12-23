@@ -14,10 +14,13 @@ import {
   MAX_OCR_BASE64_BYTES,
   buildOcrPrompt,
   buildTranslateImagePrompt,
+  buildTranslateInput,
   buildTranslateInstruction,
   getApiErrorInfo,
   isValidBase64,
   normalizeImageTranslationResult,
+  streamWithFirstTokenHedge,
+  stripWrappingTextTags,
   validateOcrPayload,
   validateTranslateImagePayload,
   validateTranslatePayload,
@@ -88,28 +91,47 @@ async function startServer() {
     res.flushHeaders?.();
     res.write(": ok\n\n");
 
+    const wrappedInput = buildTranslateInput(parsed.text, parsed.sourceLang, parsed.targetLang);
+
+    const outerAbort = new AbortController();
     let closed = false;
     res.on("close", () => {
-      if (!res.writableEnded) closed = true;
+      if (!res.writableEnded) {
+        closed = true;
+        outerAbort.abort();
+      }
     });
 
     try {
-      const stream = await ai.interactions.create({
-        model: GEMINI_MODEL,
-        input: parsed.text,
-        system_instruction: systemInstruction,
-        stream: true,
-        store: false,
-      });
-
-      let sentAnyText = false;
-      for await (const event of stream) {
-        if (closed) break;
-        if (event.event_type === "step.delta" && event.delta?.type === "text" && event.delta.text) {
-          sentAnyText = true;
-          res.write(`data: ${JSON.stringify({ delta: event.delta.text })}\n\n`);
+      const sentAnyText = await streamWithFirstTokenHedge(
+        async (signal) => {
+          const stream = await ai.interactions.create({
+            model: GEMINI_MODEL,
+            input: wrappedInput,
+            system_instruction: systemInstruction,
+            stream: true,
+            store: false,
+          });
+          return (async function* () {
+            for await (const event of stream) {
+              if (signal.aborted || closed) break;
+              if (event.event_type === "step.delta" && event.delta?.type === "text" && event.delta.text) {
+                yield event.delta.text;
+              }
+            }
+          })();
+        },
+        (delta) => {
+          if (!closed) {
+            res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+          }
+        },
+        {
+          hedgeAfterMs: 1800,
+          enableHedge: parsed.text.length <= 4000,
+          outerSignal: outerAbort.signal,
         }
-      }
+      );
 
       if (!closed) {
         if (!sentAnyText) {
@@ -145,14 +167,13 @@ async function startServer() {
     try {
       const interaction = await ai.interactions.create({
         model: GEMINI_MODEL,
-        input: parsed.text,
+        input: buildTranslateInput(parsed.text, parsed.sourceLang, parsed.targetLang),
         system_instruction: buildTranslateInstruction(
           parsed.sourceLang,
           parsed.targetLang,
           parsed.tone,
           true
         ),
-        generation_config: { thinking_level: "minimal" },
         store: false,
         response_format: {
           type: "text",
@@ -185,7 +206,8 @@ async function startServer() {
       res.setHeader("Cache-Control", "no-store");
       res.json({
         detectedLanguage: typeof result.detectedLanguage === "string" ? result.detectedLanguage : "",
-        translation: typeof result.translation === "string" ? result.translation : "",
+        translation:
+          typeof result.translation === "string" ? stripWrappingTextTags(result.translation) : "",
         romanization: typeof result.romanization === "string" ? result.romanization : "",
       });
     } catch (err) {

@@ -250,6 +250,7 @@ export default function ImageScanTranslator({
   const [isDragging, setIsDragging] = useState(false);
   const [showOverlay, setShowOverlay] = useState(true);
   const [activeBlockIdx, setActiveBlockIdx] = useState<number | null>(null);
+  const [showBlocksDetail, setShowBlocksDetail] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -913,10 +914,17 @@ export default function ImageScanTranslator({
 
                     {result.blocks.length > 0 && (
                       <div>
-                        <p className="text-xs font-medium text-slate-500 mb-2">
-                          Per bagian ({result.blocks.length}) — klik untuk menyorot di foto
-                        </p>
-                        <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowBlocksDetail((prev) => !prev)}
+                          className="text-xs font-medium text-slate-500 hover:text-[#1D4ED8] transition-colors"
+                        >
+                          {showBlocksDetail
+                            ? `Sembunyikan rincian per bagian (${result.blocks.length})`
+                            : `Lihat rincian per bagian (${result.blocks.length})`}
+                        </button>
+                        {showBlocksDetail && (
+                        <div className="mt-2 space-y-2">
                           {result.blocks.map((block, idx) => {
                             const isActive = activeBlockIdx === idx;
                             return (
@@ -961,6 +969,7 @@ export default function ImageScanTranslator({
                             );
                           })}
                         </div>
+                        )}
                       </div>
                     )}
                   </>

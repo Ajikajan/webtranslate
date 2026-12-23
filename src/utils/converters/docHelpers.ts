@@ -20,6 +20,7 @@ import { renderAsync } from "docx-preview";
 import html2canvas from "html2canvas-pro";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
+import JSZip from "jszip";
 import mammoth from "mammoth";
 import { Marked } from "marked";
 import PptxGenJS from "pptxgenjs";
@@ -118,7 +119,82 @@ function wrapMammothHtmlForPdf(innerHtml: string): string {
 </html>`;
 }
 
-// High-fidelity Word (.docx) -> PDF using docx-preview, with safe compatibility retry & Mammoth HTML fallback
+// Repairs ONLY malformed OOXML tags that crash docx-preview@0.4.1 (e.g., <m:nary>/<m:sPre> missing <m:e/>,
+// dangling <w:commentReference>) without changing any text, font, color, margin, image, table, header, or footer.
+async function sanitizeDocxForPreview(bytes: ArrayBuffer): Promise<ArrayBuffer> {
+  const zip = await JSZip.loadAsync(bytes.slice(0));
+  const xmlFiles = Object.keys(zip.files).filter(
+    (name) =>
+      name.startsWith("word/") &&
+      name.endsWith(".xml") &&
+      !zip.files[name].dir &&
+      !name.includes("styles") &&
+      !name.includes("theme")
+  );
+
+  let validCommentIds = new Set<string>();
+  const commentsFile = zip.file("word/comments.xml");
+  if (commentsFile) {
+    const commentsXml = await commentsFile.async("string");
+    const docC = new DOMParser().parseFromString(commentsXml, "application/xml");
+    const commentEls = docC.getElementsByTagNameNS("*", "comment");
+    for (let i = 0; i < commentEls.length; i++) {
+      const id = commentEls[i].getAttribute("w:id") || commentEls[i].getAttribute("id");
+      if (id) validCommentIds.add(id);
+    }
+  }
+
+  let modified = false;
+  const serializer = new XMLSerializer();
+
+  for (const path of xmlFiles) {
+    const fileObj = zip.file(path);
+    if (!fileObj) continue;
+    const raw = await fileObj.async("string");
+    if (!raw.includes("nary") && !raw.includes("sPre") && !raw.includes("commentReference") && !raw.includes("rad")) {
+      continue;
+    }
+
+    const xmlDoc = new DOMParser().parseFromString(raw, "application/xml");
+    if (xmlDoc.getElementsByTagName("parsererror").length > 0) continue;
+
+    let fileChanged = false;
+    const mathNs = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+
+    for (const tag of ["nary", "sPre", "rad"]) {
+      const nodes = Array.from(xmlDoc.getElementsByTagNameNS("*", tag));
+      for (const node of nodes) {
+        const hasBase = Array.from(node.childNodes).some(
+          (ch) => ch.nodeType === Node.ELEMENT_NODE && (ch as Element).localName === "e"
+        );
+        if (!hasBase) {
+          const eNode = xmlDoc.createElementNS(node.namespaceURI || mathNs, "m:e");
+          node.appendChild(eNode);
+          fileChanged = true;
+        }
+      }
+    }
+
+    const commentRefs = Array.from(xmlDoc.getElementsByTagNameNS("*", "commentReference"));
+    for (const ref of commentRefs) {
+      const id = ref.getAttribute("w:id") || ref.getAttribute("id");
+      if (!id || !validCommentIds.has(id)) {
+        ref.parentNode?.removeChild(ref);
+        fileChanged = true;
+      }
+    }
+
+    if (fileChanged) {
+      zip.file(path, serializer.serializeToString(xmlDoc));
+      modified = true;
+    }
+  }
+
+  if (!modified) return bytes;
+  return await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });
+}
+
+// High-fidelity Word (.docx) -> PDF using docx-preview, with lossless XML sanitizer retry & Mammoth fallback
 export async function wordToPdfFidelity(
   bytes: ArrayBuffer,
   onProgress?: (label: string, percent: number) => void
@@ -142,41 +218,40 @@ export async function wordToPdfFidelity(
     onProgress?.("Merender tata letak asli dokumen Word...", 20);
     let renderedByPreview = false;
 
+    const fullFidelityOpts = {
+      inWrapper: true,
+      ignoreWidth: false,
+      ignoreHeight: false,
+      ignoreFonts: false,
+      breakPages: true,
+      ignoreLastRenderedPageBreak: false,
+      experimental: true,
+      useBase64URL: true,
+      renderHeaders: true,
+      renderFooters: true,
+      renderFootnotes: true,
+      renderEndnotes: true,
+      renderComments: false,
+    };
+
     try {
-      await renderAsync(bytes.slice(0), host, undefined, {
-        inWrapper: true,
-        ignoreWidth: false,
-        ignoreHeight: false,
-        ignoreFonts: false,
-        breakPages: true,
-        ignoreLastRenderedPageBreak: false,
-        experimental: true,
-        useBase64URL: true,
-        renderHeaders: true,
-        renderFooters: true,
-        renderFootnotes: true,
-        renderEndnotes: true,
-        renderComments: false,
-      });
+      await renderAsync(bytes.slice(0), host, undefined, fullFidelityOpts);
       renderedByPreview = true;
     } catch {
       host.innerHTML = "";
-      onProgress?.("Menyesuaikan kompatibilitas struktur dokumen Word...", 24);
+      onProgress?.("Memperbaiki struktur XML tanpa mengubah isi dokumen...", 24);
+      let candidateBytes = bytes;
       try {
-        await renderAsync(bytes.slice(0), host, undefined, {
-          inWrapper: true,
-          ignoreWidth: true,
-          ignoreHeight: true,
-          ignoreFonts: true,
-          breakPages: false,
-          ignoreLastRenderedPageBreak: true,
+        candidateBytes = await sanitizeDocxForPreview(bytes);
+      } catch {
+        // proceed with original bytes
+      }
+
+      try {
+        // Preserve FULL original width, height, fonts, margins, and page breaks — only disable experimental/altChunks
+        await renderAsync(candidateBytes.slice(0), host, undefined, {
+          ...fullFidelityOpts,
           experimental: false,
-          useBase64URL: true,
-          renderHeaders: true,
-          renderFooters: true,
-          renderFootnotes: false,
-          renderEndnotes: false,
-          renderComments: false,
           renderAltChunks: false,
         });
         renderedByPreview = true;
