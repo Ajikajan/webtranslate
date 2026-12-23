@@ -342,11 +342,12 @@ export async function runConversion(
       const target = options.targetFormat || "html";
       report("Membaca dokumen Word...", 40);
       const buf = await file.arrayBuffer();
-      const { html, text } = await extractDocxContent(buf);
+      const { html, text, primaryFont } = await extractDocxContent(buf);
       report("Mengonversi format...", 80);
 
       if (target === "html") {
-        const docHtml = `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${escapeHtml(stripExtension(file.name))}</title><style>body{font-family:system-ui,sans-serif;max-width:780px;margin:40px auto;line-height:1.65;color:#0f172a;padding:0 24px;}table{border-collapse:collapse;width:100%;margin:16px 0;}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;}th{background:#f1f5f9;}img{max-width:100%;height:auto;}</style></head><body>${html}</body></html>`;
+        const fontPrefix = primaryFont ? `"${primaryFont.replace(/"/g, '\\"')}", ` : "";
+        const docHtml = `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${escapeHtml(stripExtension(file.name))}</title><style>body{font-family:${fontPrefix}system-ui,sans-serif;max-width:780px;margin:40px auto;line-height:1.65;color:#0f172a;padding:0 24px;}table{border-collapse:collapse;width:100%;margin:16px 0;}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;}th{background:#f1f5f9;}img{max-width:100%;height:auto;}</style></head><body>${html}</body></html>`;
         const blob = new Blob([docHtml], { type: "text/html;charset=utf-8" });
         return [makeOutput(`${stripExtension(file.name)}.html`, blob, { previewText: text.slice(0, 600) })];
       }

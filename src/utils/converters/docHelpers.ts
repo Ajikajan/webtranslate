@@ -26,6 +26,12 @@ import { Marked } from "marked";
 import PptxGenJS from "pptxgenjs";
 import { escapeHtml, splitContentIntoSlides } from "./textData";
 import { htmlToDocxBlob } from "./htmlToDocx";
+import {
+  cleanPdfFontName,
+  ensureHtmlFontsLoaded,
+  getPrimaryFontFromDocxBytes,
+  inspectAndLoadDocxFonts,
+} from "./fontLoader";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -96,13 +102,14 @@ function isLegacyDocBinary(bytes: ArrayBuffer): boolean {
   return sig[0] === 0xd0 && sig[1] === 0xcf && sig[2] === 0x11 && sig[3] === 0xe0;
 }
 
-function wrapMammothHtmlForPdf(innerHtml: string): string {
+function wrapMammothHtmlForPdf(innerHtml: string, primaryFont?: string): string {
+  const safeFont = primaryFont ? `"${primaryFont.replace(/"/g, '\\"')}", ` : "";
   return `<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8" />
   <style>
-    body { font-family: "DM Sans", system-ui, -apple-system, sans-serif; color: #0f172a; line-height: 1.55; font-size: 13px; }
+    body { font-family: ${safeFont}system-ui, -apple-system, sans-serif; color: #0f172a; line-height: 1.55; font-size: 13px; }
     h1 { font-size: 24px; line-height: 1.25; margin: 0 0 12px; font-weight: 700; }
     h2 { font-size: 19px; line-height: 1.3; margin: 18px 0 8px; font-weight: 700; }
     h3 { font-size: 15px; line-height: 1.35; margin: 14px 0 6px; font-weight: 600; }
@@ -214,8 +221,14 @@ export async function wordToPdfFidelity(
   host.style.zIndex = "-1";
   document.body.appendChild(host);
 
+  const styleHost = document.createElement("div");
+  const movedStyles: HTMLStyleElement[] = [];
+  let fontCleanup: (() => void) | undefined;
+
   try {
-    onProgress?.("Merender tata letak asli dokumen Word...", 20);
+    onProgress?.("Memuat font asli & merender tata letak dokumen Word...", 20);
+    // Start embedded + metric-compatible Google Fonts loading in parallel with docx-preview rendering
+    const fontTask = inspectAndLoadDocxFonts(bytes);
     let renderedByPreview = false;
 
     const fullFidelityOpts = {
@@ -235,10 +248,11 @@ export async function wordToPdfFidelity(
     };
 
     try {
-      await renderAsync(bytes.slice(0), host, undefined, fullFidelityOpts);
+      await renderAsync(bytes.slice(0), host, styleHost, fullFidelityOpts);
       renderedByPreview = true;
     } catch {
       host.innerHTML = "";
+      styleHost.innerHTML = "";
       onProgress?.("Memperbaiki struktur XML tanpa mengubah isi dokumen...", 24);
       let candidateBytes = bytes;
       try {
@@ -249,7 +263,7 @@ export async function wordToPdfFidelity(
 
       try {
         // Preserve FULL original width, height, fonts, margins, and page breaks — only disable experimental/altChunks
-        await renderAsync(candidateBytes.slice(0), host, undefined, {
+        await renderAsync(candidateBytes.slice(0), host, styleHost, {
           ...fullFidelityOpts,
           experimental: false,
           renderAltChunks: false,
@@ -259,6 +273,9 @@ export async function wordToPdfFidelity(
         renderedByPreview = false;
       }
     }
+
+    const fontInfo = await fontTask;
+    fontCleanup = fontInfo.cleanup;
 
     if (!renderedByPreview) {
       // Fallback: extract full content (text, headings, lists, tables, and embedded images) via Mammoth
@@ -272,7 +289,41 @@ export async function wordToPdfFidelity(
           }),
         }
       );
-      return await htmlToPdfFidelity(wrapMammothHtmlForPdf(mammothRes.value), "a4", onProgress);
+      return await htmlToPdfFidelity(
+        wrapMammothHtmlForPdf(mammothRes.value, fontInfo.primaryFont),
+        "a4",
+        onProgress
+      );
+    }
+
+    // Move docx-preview generated <style> tags into document.head so html2canvas-pro resolves every font & CSS rule reliably.
+    // Drop broken obfuscatedFont @font-face tags since loadEmbeddedDocxFonts already registered them via FontFace API.
+    const scriptSuffix =
+      fontInfo.scriptFallbacks.length > 0
+        ? `, ${fontInfo.scriptFallbacks.map((f) => `'${f.replace(/'/g, "\\'")}'`).join(", ")}`
+        : "";
+    const styleNodes = Array.from(styleHost.querySelectorAll("style"));
+    for (const sNode of styleNodes) {
+      let css = sNode.textContent || "";
+      if (/@font-face/i.test(css) && /obfuscatedFont/i.test(css)) {
+        continue;
+      }
+      if (scriptSuffix) {
+        css = css.replace(/font-family\s*:\s*([^;}{]+)(;)/gi, (_m, val: string, semi: string) => {
+          return `font-family: ${val}${scriptSuffix}${semi}`;
+        });
+      }
+      sNode.textContent = css;
+      sNode.setAttribute("data-vf-docx-style", "1");
+      document.head.appendChild(sNode);
+      movedStyles.push(sNode);
+    }
+    if (scriptSuffix) {
+      host.querySelectorAll<HTMLElement>("[style*='font-family']").forEach((el) => {
+        if (el.style.fontFamily) {
+          el.style.fontFamily = `${el.style.fontFamily}${scriptSuffix}`;
+        }
+      });
     }
 
     await waitForAssets(host);
@@ -354,6 +405,8 @@ export async function wordToPdfFidelity(
     onProgress?.("Menyimpan file PDF...", 95);
     return doc.output("blob");
   } finally {
+    for (const sNode of movedStyles) sNode.remove();
+    fontCleanup?.();
     host.remove();
   }
 }
@@ -383,6 +436,7 @@ export async function htmlToPdfFidelity(
   iframe.setAttribute("sandbox", "allow-same-origin");
   document.body.appendChild(iframe);
 
+  let fontCleanup: (() => void) | undefined;
   try {
     onProgress?.("Menata halaman dokumen...", 25);
     const idoc = iframe.contentDocument;
@@ -397,6 +451,14 @@ export async function htmlToPdfFidelity(
     idoc.body.style.maxWidth = "none";
     idoc.body.style.width = `${renderWidthPx}px`;
     idoc.body.style.background = "#FFFFFF";
+
+    const fontInfo = await ensureHtmlFontsLoaded(idoc);
+    fontCleanup = fontInfo.cleanup;
+    if (fontInfo.fallbackFamilies.length > 0) {
+      const currentFam = idoc.body.style.fontFamily || idoc.defaultView?.getComputedStyle(idoc.body).fontFamily || "";
+      const suffix = fontInfo.fallbackFamilies.map((f) => `'${f.replace(/'/g, "\\'")}'`).join(", ");
+      idoc.body.style.fontFamily = currentFam ? `${currentFam}, ${suffix}` : suffix;
+    }
 
     await waitForAssets(idoc.body);
     const fullHeight = Math.max(100, idoc.body.scrollHeight);
@@ -437,6 +499,7 @@ export async function htmlToPdfFidelity(
 
     return doc.output("blob");
   } finally {
+    fontCleanup?.();
     iframe.remove();
   }
 }
@@ -529,7 +592,10 @@ export async function renderPdfPageToBlob(
 }
 
 export async function loadPdfDocument(bytes: ArrayBuffer): Promise<pdfjsLib.PDFDocumentProxy> {
-  return pdfjsLib.getDocument({ data: new Uint8Array(bytes.slice(0)) }).promise;
+  return pdfjsLib.getDocument({
+    data: new Uint8Array(bytes.slice(0)),
+    fontExtraProperties: true,
+  }).promise;
 }
 
 interface PositionedSpan {
@@ -541,6 +607,7 @@ interface PositionedSpan {
   bold: boolean;
   italic: boolean;
   fontSizePt: number;
+  fontFamily?: string;
 }
 
 function groupSpansIntoCells(spans: PositionedSpan[]): PositionedSpan[][] {
@@ -648,6 +715,11 @@ export async function pdfToDocxFidelity(
     const page = await pdf.getPage(p);
     const vp = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
+    try {
+      await page.getOperatorList();
+    } catch {
+      // ignore operator list errors on unusual PDFs; fall back to styles metadata
+    }
     const styles = content.styles || {};
 
     const spans: PositionedSpan[] = [];
@@ -655,9 +727,27 @@ export async function pdfToDocxFidelity(
       if (!("str" in item) || !item.str.trim()) continue;
       const fontSizePt = Math.max(6, Math.round(Math.hypot(item.transform[0], item.transform[1]) * 10) / 10) || 11;
       const styleInfo = styles[item.fontName];
-      const familyHint = `${item.fontName} ${styleInfo?.fontFamily || ""}`.toLowerCase();
-      const bold = /bold|black|heavy|demi|semibold/.test(familyHint);
-      const italic = /italic|oblique/.test(familyHint);
+      let realFontName = "";
+      let objBold = false;
+      let objItalic = false;
+      try {
+        if (page.commonObjs.has(item.fontName)) {
+          const obj = page.commonObjs.get(item.fontName) as { name?: string; bold?: boolean; italic?: boolean } | undefined;
+          if (obj?.name) realFontName = obj.name;
+          if (obj?.bold) objBold = true;
+          if (obj?.italic) objItalic = true;
+        }
+      } catch {
+        // ignore missing commonObjs entry
+      }
+      const familyHint = `${realFontName} ${item.fontName} ${styleInfo?.fontFamily || ""}`.toLowerCase();
+      const bold = objBold || /bold|black|heavy|demi|semibold/.test(familyHint);
+      const italic = objItalic || /italic|oblique/.test(familyHint);
+      const fontFamily =
+        cleanPdfFontName(realFontName) ||
+        cleanPdfFontName(item.fontName) ||
+        cleanPdfFontName(styleInfo?.fontFamily) ||
+        undefined;
       const x = item.transform[4];
       const y = item.transform[5];
       const w = item.width || item.str.length * fontSizePt * 0.5;
@@ -672,6 +762,7 @@ export async function pdfToDocxFidelity(
         bold,
         italic,
         fontSizePt,
+        fontFamily,
       });
     }
 
@@ -696,6 +787,7 @@ export async function pdfToDocxFidelity(
       rows.map((r) => r.cells.map((c) => c.map((s) => s.str).join(" ").trim()).join("  |  ")).join("\n")
     );
     parsedPages.push({ widthPt: vp.width, heightPt: vp.height, rows });
+    page.cleanup();
   }
 
   // Compute median body font size to distinguish headings cleanly
@@ -746,6 +838,7 @@ export async function pdfToDocxFidelity(
                                   bold: s.bold,
                                   italics: s.italic,
                                   size: Math.round(maxPt * 2),
+                                  font: s.fontFamily || undefined,
                                 })
                             )
                           : [new TextRun("")],
@@ -785,6 +878,7 @@ export async function pdfToDocxFidelity(
                 bold: s.bold || isH1 || isH2,
                 italics: s.italic,
                 size: Math.round(s.fontSizePt * 2),
+                font: s.fontFamily || undefined,
               })
           ),
         })
@@ -816,12 +910,13 @@ export async function pdfToDocxFidelity(
   };
 }
 
-export async function extractDocxContent(bytes: ArrayBuffer): Promise<{ html: string; text: string }> {
-  const [htmlRes, textRes] = await Promise.all([
+export async function extractDocxContent(bytes: ArrayBuffer): Promise<{ html: string; text: string; primaryFont?: string }> {
+  const [htmlRes, textRes, primaryFont] = await Promise.all([
     mammoth.convertToHtml({ arrayBuffer: bytes.slice(0) }),
     mammoth.extractRawText({ arrayBuffer: bytes.slice(0) }),
+    getPrimaryFontFromDocxBytes(bytes),
   ]);
-  return { html: htmlRes.value, text: textRes.value };
+  return { html: htmlRes.value, text: textRes.value, primaryFont };
 }
 
 export async function textToDocxBlob(text: string, title?: string): Promise<Blob> {

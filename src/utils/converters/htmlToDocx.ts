@@ -14,6 +14,7 @@ import {
   TextRun,
   WidthType,
 } from "docx";
+import { extractCssFontFamily } from "./fontLoader";
 
 interface RunStyle {
   bold?: boolean;
@@ -23,6 +24,8 @@ interface RunStyle {
   code?: boolean;
   color?: string;
   href?: string;
+  fontFamily?: string;
+  fontSizeHalfPt?: number;
 }
 
 type ParagraphChild = TextRun | ExternalHyperlink | ImageRun;
@@ -64,6 +67,38 @@ function parseDataImage(src: string): { type: "png" | "jpg" | "gif" | "bmp"; dat
   return { type, data: bytes };
 }
 
+function parseCssFontSizeHalfPt(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  const ptMatch = trimmed.match(/^([\d.]+)\s*pt$/);
+  if (ptMatch) {
+    const val = parseFloat(ptMatch[1]);
+    if (val > 0) return Math.max(12, Math.min(144, Math.round(val * 2)));
+  }
+  const pxMatch = trimmed.match(/^([\d.]+)\s*px$/);
+  if (pxMatch) {
+    const val = (parseFloat(pxMatch[1]) * 72) / 96;
+    if (val > 0) return Math.max(12, Math.min(144, Math.round(val * 2)));
+  }
+  return undefined;
+}
+
+function readElementRunStyle(el: HTMLElement, base: RunStyle): RunStyle {
+  const nextStyle: RunStyle = { ...base };
+  const fontAttr = el.getAttribute("face");
+  const cssFont = extractCssFontFamily(el.style.fontFamily || fontAttr);
+  if (cssFont) nextStyle.fontFamily = cssFont;
+  const sizeHalfPt = parseCssFontSizeHalfPt(el.style.fontSize);
+  if (sizeHalfPt) nextStyle.fontSizeHalfPt = sizeHalfPt;
+  const color = normalizeHexColor(el.style.color || el.getAttribute("color"));
+  if (color) nextStyle.color = color;
+  if (el.style.fontWeight === "bold" || Number(el.style.fontWeight) >= 600) nextStyle.bold = true;
+  if (el.style.fontStyle === "italic") nextStyle.italics = true;
+  if (el.style.textDecoration?.includes("underline")) nextStyle.underline = true;
+  if (el.style.textDecoration?.includes("line-through")) nextStyle.strike = true;
+  return nextStyle;
+}
+
 function makeTextRun(text: string, style: RunStyle): TextRun {
   return new TextRun({
     text,
@@ -71,7 +106,8 @@ function makeTextRun(text: string, style: RunStyle): TextRun {
     italics: style.italics,
     underline: style.underline ? {} : undefined,
     strike: style.strike,
-    font: style.code ? "Courier New" : undefined,
+    font: style.code ? "Courier New" : style.fontFamily,
+    size: style.fontSizeHalfPt,
     shading: style.code ? { type: ShadingType.SOLID, fill: "F1F5F9", color: "auto" } : undefined,
     color: style.href ? "1D4ED8" : style.color,
   });
@@ -119,7 +155,7 @@ function collectInlineChildren(node: Node, style: RunStyle, out: ParagraphChild[
     return;
   }
 
-  const nextStyle: RunStyle = { ...style };
+  let nextStyle: RunStyle = readElementRunStyle(el, style);
   if (tag === "strong" || tag === "b") nextStyle.bold = true;
   if (tag === "em" || tag === "i") nextStyle.italics = true;
   if (tag === "u") nextStyle.underline = true;
@@ -129,17 +165,13 @@ function collectInlineChildren(node: Node, style: RunStyle, out: ParagraphChild[
     nextStyle.href = el.getAttribute("href") || undefined;
     nextStyle.underline = true;
   }
-  const color = normalizeHexColor(el.style.color || el.getAttribute("color"));
-  if (color) nextStyle.color = color;
-  if (el.style.fontWeight === "bold" || Number(el.style.fontWeight) >= 600) nextStyle.bold = true;
-  if (el.style.fontStyle === "italic") nextStyle.italics = true;
 
   for (const child of Array.from(el.childNodes)) {
     collectInlineChildren(child, nextStyle, out);
   }
 }
 
-function buildTable(tableEl: HTMLTableElement): Table | null {
+function buildTable(tableEl: HTMLTableElement, inheritedStyle: RunStyle): Table | null {
   const rowEls = Array.from(tableEl.querySelectorAll(":scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr, :scope > tr"));
   if (rowEls.length === 0) return null;
 
@@ -164,7 +196,7 @@ function buildTable(tableEl: HTMLTableElement): Table | null {
       const bgHex = normalizeHexColor(htmlCell.style.backgroundColor || htmlCell.getAttribute("bgcolor"));
       const cellParagraphs: Paragraph[] = [];
       const inlineChildren: ParagraphChild[] = [];
-      collectInlineChildren(htmlCell, { bold: isTh }, inlineChildren);
+      collectInlineChildren(htmlCell, readElementRunStyle(htmlCell, { ...inheritedStyle, bold: isTh || inheritedStyle.bold }), inlineChildren);
       cellParagraphs.push(
         new Paragraph({
           alignment: getAlignment(htmlCell),
@@ -199,12 +231,12 @@ function buildTable(tableEl: HTMLTableElement): Table | null {
   });
 }
 
-function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = false): void {
+function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = false, inheritedStyle: RunStyle = {}): void {
   for (const node of Array.from(parent.childNodes)) {
     if (node.nodeType === Node.TEXT_NODE) {
       const txt = (node.textContent || "").trim();
       if (txt) {
-        out.push(new Paragraph({ children: [new TextRun(txt)], spacing: { after: 100 } }));
+        out.push(new Paragraph({ children: [makeTextRun(txt, inheritedStyle)], spacing: { after: 100 } }));
       }
       continue;
     }
@@ -213,6 +245,8 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
     const el = node as HTMLElement;
     const tag = el.tagName.toLowerCase();
     if (tag === "script" || tag === "style" || tag === "head" || tag === "meta" || tag === "title") continue;
+
+    const elStyle = readElementRunStyle(el, inheritedStyle);
 
     if (tag === "h1" || tag === "h2" || tag === "h3" || tag === "h4" || tag === "h5" || tag === "h6") {
       const headingMap: Record<string, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
@@ -224,7 +258,7 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
         h6: HeadingLevel.HEADING_6,
       };
       const children: ParagraphChild[] = [];
-      collectInlineChildren(el, { bold: true }, children);
+      collectInlineChildren(el, { ...elStyle, bold: true }, children);
       out.push(
         new Paragraph({
           heading: headingMap[tag],
@@ -237,7 +271,7 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
     }
 
     if (tag === "table") {
-      const table = buildTable(el as HTMLTableElement);
+      const table = buildTable(el as HTMLTableElement, elStyle);
       if (table) {
         out.push(table);
         out.push(new Paragraph({ text: "", spacing: { after: 100 } }));
@@ -249,6 +283,7 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
       const isOrd = tag === "ol";
       for (const li of Array.from(el.children)) {
         if (li.tagName.toLowerCase() !== "li") continue;
+        const liStyle = readElementRunStyle(li as HTMLElement, elStyle);
         const inlineChildren: ParagraphChild[] = [];
         const nestedLists: Element[] = [];
         for (const child of Array.from(li.childNodes)) {
@@ -259,7 +294,7 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
               continue;
             }
           }
-          collectInlineChildren(child, {}, inlineChildren);
+          collectInlineChildren(child, liStyle, inlineChildren);
         }
         out.push(
           new Paragraph({
@@ -270,7 +305,7 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
           })
         );
         for (const nested of nestedLists) {
-          walkBlockNodes({ childNodes: [nested] } as unknown as Node, out, listDepth + 1, nested.tagName.toLowerCase() === "ol");
+          walkBlockNodes({ childNodes: [nested] } as unknown as Node, out, listDepth + 1, nested.tagName.toLowerCase() === "ol", liStyle);
         }
       }
       continue;
@@ -293,7 +328,7 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
 
     if (tag === "blockquote") {
       const children: ParagraphChild[] = [];
-      collectInlineChildren(el, { italics: true, color: "475569" }, children);
+      collectInlineChildren(el, { ...elStyle, italics: true, color: elStyle.color || "475569" }, children);
       out.push(
         new Paragraph({
           indent: { left: 480 },
@@ -325,13 +360,13 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
         )
       );
       if (hasBlockChild) {
-        walkBlockNodes(el, out, listDepth, ordered);
+        walkBlockNodes(el, out, listDepth, ordered, elStyle);
         continue;
       }
     }
 
     const children: ParagraphChild[] = [];
-    collectInlineChildren(el, {}, children);
+    collectInlineChildren(el, elStyle, children);
     if (children.length > 0) {
       out.push(
         new Paragraph({
@@ -347,8 +382,26 @@ function walkBlockNodes(parent: Node, out: DocChild[], listDepth = 0, ordered = 
 export async function htmlToDocxBlob(html: string): Promise<Blob> {
   const parser = new DOMParser();
   const parsed = parser.parseFromString(html, "text/html");
+  // Extract default body font-family/size from <style> body { ... } rule if present
+  let docBaseStyle: RunStyle = readElementRunStyle(parsed.body, {});
+  const cssText = Array.from(parsed.querySelectorAll("style"))
+    .map((s) => s.textContent || "")
+    .join("\n");
+  const bodyRule = cssText.match(/\bbody\s*\{([^}]*)\}/i);
+  if (bodyRule) {
+    const ffMatch = bodyRule[1].match(/font-family\s*:\s*([^;]+)/i);
+    if (ffMatch && !docBaseStyle.fontFamily) {
+      const ff = extractCssFontFamily(ffMatch[1]);
+      if (ff) docBaseStyle.fontFamily = ff;
+    }
+    const fsMatch = bodyRule[1].match(/font-size\s*:\s*([^;]+)/i);
+    if (fsMatch && !docBaseStyle.fontSizeHalfPt) {
+      const sz = parseCssFontSizeHalfPt(fsMatch[1]);
+      if (sz) docBaseStyle.fontSizeHalfPt = sz;
+    }
+  }
   const children: DocChild[] = [];
-  walkBlockNodes(parsed.body, children);
+  walkBlockNodes(parsed.body, children, 0, false, docBaseStyle);
 
   const doc = new Document({
     numbering: {
