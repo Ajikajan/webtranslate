@@ -88,7 +88,7 @@ test("getApiErrorInfo handles missing key, quota, and redacts API key substrings
 
 test("instruction and OCR prompt builders preserve expected rules", () => {
   const instr = buildTranslateInstruction("auto", "Jepang", "formal", false);
-  assert.match(instr, /Automatically detect/);
+  assert.match(instr, /Auto-detect/);
   assert.match(instr, /Jepang/);
   assert.match(instr, /formal/);
 
@@ -98,6 +98,7 @@ test("instruction and OCR prompt builders preserve expected rules", () => {
 
   const imgPrompt = buildTranslateImagePrompt("auto", "Indonesia", "casual");
   assert.match(imgPrompt, /box_2d/);
+  assert.match(imgPrompt, /Do NOT summarize/);
   assert.match(imgPrompt, /Indonesia/);
 });
 

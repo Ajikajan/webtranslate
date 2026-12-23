@@ -93,28 +93,14 @@ export function buildTranslateInstruction(
   const toneGuide = TONE_GUIDES[sanitizeTone(tone)];
   const srcPart =
     !sourceLang || sourceLang === "auto"
-      ? "Automatically detect the source language of the input text."
-      : `The source language is ${sourceLang}.`;
+      ? "Auto-detect source language."
+      : `Source: ${sourceLang}.`;
 
   if (detectMode) {
-    return [
-      "You are an expert professional translator covering every language and dialect in the world.",
-      srcPart,
-      `Target language: ${targetLang}.`,
-      toneGuide,
-      "Preserve line breaks, markdown structure, numbers, URLs, and code blocks faithfully.",
-      "Do not add explanations, notes, quotes, or commentary outside the translation.",
-    ].join(" ");
+    return `${srcPart} Target: ${targetLang}. ${toneGuide} Preserve line breaks, markdown, numbers, URLs, and code. No extra commentary.`;
   }
 
-  return [
-    "You are an expert professional translator covering every language and dialect in the world.",
-    srcPart,
-    `Translate the user's text directly into ${targetLang}.`,
-    toneGuide,
-    "Preserve line breaks, markdown structure, bullet lists, numbers, URLs, and placeholders faithfully.",
-    "Output ONLY the translated text with no preamble, no quotes around the whole answer, and no extra commentary.",
-  ].join(" ");
+  return `${srcPart} Translate into ${targetLang}. ${toneGuide} Preserve line breaks, formatting, lists, numbers, URLs, and placeholders. Output ONLY the translation.`;
 }
 
 export function buildOcrPrompt(
@@ -325,13 +311,16 @@ export function buildTranslateImagePrompt(
       : `The source language is ${sourceLang}.`;
 
   return [
-    "You are a visual OCR and professional translator (like Google Lens Translate).",
+    "You are a precision visual OCR and full-text translator (like Google Lens Translate).",
     srcPart,
-    `Read every visible text region in the image and translate it into ${targetLang}.`,
+    `Read EVERY visible text element in the image and translate it completely into ${targetLang}.`,
     toneGuide,
-    "Group text naturally by readable visual blocks (lines, signs, menu items, headings, or paragraphs).",
-    "For each block, return its exact bounding box box_2d as [ymin, xmin, ymax, xmax] normalized from 0 to 1000 relative to the image height and width.",
+    "CRITICAL: Do NOT summarize, shorten, abbreviate, skip, or truncate ANY word, sentence, number, price, label, caption, footnote, or small text.",
+    "Every block's `translated` value MUST be the complete, faithful translation of that entire block's `original` text.",
+    "Group text naturally by readable visual blocks (lines, signs, menu items, headings, table cells, or paragraphs).",
+    "For each block, return its bounding box box_2d as [ymin, xmin, ymax, xmax] normalized from 0 to 1000 relative to the image height and width.",
     "Preserve reading order top-to-bottom, left-to-right.",
+    "Also provide full un-truncated originalText and translatedText containing ALL visible text from the image.",
     "If no readable text is present, return empty strings and an empty blocks array.",
     "Return strictly valid JSON matching the requested schema.",
   ].join(" ");
@@ -348,7 +337,7 @@ export function normalizeImageTranslationResult(raw: unknown): ImageTranslationR
   const detectedLanguage =
     typeof obj.detectedLanguage === "string" ? obj.detectedLanguage.trim().slice(0, 80) : "";
 
-  const rawBlocks = Array.isArray(obj.blocks) ? obj.blocks.slice(0, 80) : [];
+  const rawBlocks = Array.isArray(obj.blocks) ? obj.blocks.slice(0, 200) : [];
   const blocks: TranslatedImageBlock[] = [];
 
   for (const item of rawBlocks) {

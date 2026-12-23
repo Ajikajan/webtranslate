@@ -12,6 +12,20 @@ const JSON_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
+let cachedAi: GoogleGenAI | null = null;
+let cachedKey = "";
+
+function getAiClient(apiKey: string): GoogleGenAI {
+  if (!cachedAi || cachedKey !== apiKey) {
+    cachedAi = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+    cachedKey = apiKey;
+  }
+  return cachedAi;
+}
+
 export default async (req: Request): Promise<Response> => {
   if (req.method !== "POST") {
     return new Response(JSON.stringify({ error: "Metode tidak diizinkan." }), {
@@ -48,10 +62,7 @@ export default async (req: Request): Promise<Response> => {
     );
   }
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-  });
+  const ai = getAiClient(apiKey);
 
   const systemInstruction = buildTranslateInstruction(
     parsed.sourceLang,

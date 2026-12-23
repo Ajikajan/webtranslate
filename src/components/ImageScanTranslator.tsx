@@ -63,8 +63,8 @@ interface ImageScanTranslatorProps {
   }) => void;
 }
 
-const MAX_SCAN_DIMENSION = 1600;
-const PNG_KEEP_BYTES = 1.4 * 1024 * 1024;
+const MAX_SCAN_DIMENSION = 2048;
+const PNG_KEEP_BYTES = 1.6 * 1024 * 1024;
 
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -133,13 +133,15 @@ async function prepareImageForScan(file: File): Promise<PreparedImage> {
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
     let blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.86)
+      canvas.toBlob(resolve, "image/jpeg", 0.9)
     );
-    if (blob && blob.size > 2.8 * 1024 * 1024) {
+    if (blob && blob.size > 3.2 * 1024 * 1024) {
       blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, "image/jpeg", 0.72)
+        canvas.toBlob(resolve, "image/jpeg", 0.78)
       );
     }
+    canvas.width = 0;
+    canvas.height = 0;
     if (!blob) throw new Error("Gagal mengonversi gambar untuk dipindai.");
 
     const base64Data = await blobToBase64(blob);
@@ -165,21 +167,47 @@ function wrapCanvasText(
   text: string,
   maxWidth: number
 ): string[] {
-  const words = text.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [];
+  const paragraphs = text.split(/\r?\n/);
   const lines: string[] = [];
-  let current = words[0];
 
-  for (let i = 1; i < words.length; i++) {
-    const candidate = `${current} ${words[i]}`;
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      current = candidate;
-    } else {
-      lines.push(current);
-      current = words[i];
+  for (const para of paragraphs) {
+    const words = para.split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    let current = "";
+
+    const pushWordWithCharWrap = (word: string) => {
+      if (ctx.measureText(word).width <= maxWidth) {
+        current = word;
+        return;
+      }
+      let chunk = "";
+      for (const ch of word) {
+        const next = chunk + ch;
+        if (chunk && ctx.measureText(next).width > maxWidth) {
+          lines.push(chunk);
+          chunk = ch;
+        } else {
+          chunk = next;
+        }
+      }
+      current = chunk;
+    };
+
+    for (const word of words) {
+      if (!current) {
+        pushWordWithCharWrap(word);
+        continue;
+      }
+      const candidate = `${current} ${word}`;
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        pushWordWithCharWrap(word);
+      }
     }
+    if (current) lines.push(current);
   }
-  lines.push(current);
   return lines;
 }
 
@@ -427,41 +455,43 @@ export default function ImageScanTranslator({
         const [ymin, xmin, ymax, xmax] = block.box_2d;
         const x = (xmin / 1000) * canvas.width;
         const y = (ymin / 1000) * canvas.height;
-        const w = Math.max(24, ((xmax - xmin) / 1000) * canvas.width);
-        const h = Math.max(18, ((ymax - ymin) / 1000) * canvas.height);
+        const w = Math.max(32, ((xmax - xmin) / 1000) * canvas.width);
+        const h = Math.max(20, ((ymax - ymin) / 1000) * canvas.height);
 
-        const padX = Math.max(4, Math.round(canvas.width * 0.005));
-        const padY = Math.max(3, Math.round(canvas.height * 0.004));
+        const padX = Math.max(5, Math.round(canvas.width * 0.006));
+        const padY = Math.max(4, Math.round(canvas.height * 0.004));
+        const usableW = Math.max(22, w - padX * 2);
 
-        // Fit translated text neatly inside the detected box
-        let fontSize = Math.max(12, Math.min(48, Math.round(h * 0.62)));
+        // Step down font size smoothly until ALL lines fit completely without clipping or squishing
+        let fontSize = Math.max(8, Math.min(48, Math.round(h * 0.6)));
         let lines: string[] = [];
-        const usableW = Math.max(16, w - padX * 2);
 
-        while (fontSize >= 10) {
+        while (fontSize >= 8) {
           ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", "DM Sans", sans-serif`;
           lines = wrapCanvasText(ctx, block.translated, usableW);
-          const totalTextH = lines.length * fontSize * 1.18;
-          if (totalTextH <= h - padY * 2 || fontSize === 10) break;
+          const totalTextH = lines.length * fontSize * 1.16;
+          if (totalTextH <= h - padY * 2 || fontSize === 8) break;
           fontSize -= 1;
         }
 
         const lineHeight = fontSize * 1.18;
         const drawH = Math.max(h, lines.length * lineHeight + padY * 2);
+        const drawY = Math.min(y, Math.max(0, canvas.height - drawH));
+        const drawW = Math.min(w, Math.max(32, canvas.width - x));
 
         ctx.save();
-        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
-        ctx.strokeStyle = "rgba(29, 78, 216, 0.45)";
-        ctx.lineWidth = Math.max(1.5, canvas.width * 0.0018);
-        drawRoundedRect(ctx, x, y, w, drawH, Math.max(4, Math.round(fontSize * 0.35)));
+        ctx.fillStyle = "rgba(255, 255, 255, 0.98)";
+        ctx.strokeStyle = "rgba(29, 78, 216, 0.35)";
+        ctx.lineWidth = Math.max(1.2, canvas.width * 0.0015);
+        drawRoundedRect(ctx, x, drawY, drawW, drawH, Math.max(4, Math.round(fontSize * 0.35)));
         ctx.fill();
         ctx.stroke();
 
         ctx.fillStyle = "#0F172A";
         ctx.textBaseline = "middle";
-        const startY = y + drawH / 2 - ((lines.length - 1) * lineHeight) / 2;
+        const startY = drawY + drawH / 2 - ((lines.length - 1) * lineHeight) / 2;
         lines.forEach((line, idx) => {
-          ctx.fillText(line, x + padX, startY + idx * lineHeight, usableW);
+          ctx.fillText(line, x + padX, startY + idx * lineHeight);
         });
         ctx.restore();
       }
@@ -469,6 +499,8 @@ export default function ImageScanTranslator({
       const blob = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob(resolve, "image/png")
       );
+      canvas.width = 0;
+      canvas.height = 0;
       if (!blob) throw new Error("Gagal membuat gambar hasil terjemahan.");
 
       const url = URL.createObjectURL(blob);
@@ -707,12 +739,12 @@ export default function ImageScanTranslator({
                   </div>
                 )}
 
-                {/* Positioned translated overlays matching Google Scan */}
+                {/* Positioned full un-truncated translated overlays matching Google Scan */}
                 {!isScanning &&
                   showOverlay &&
                   result?.blocks.map((block, idx) => {
                     const [ymin, xmin, ymax, xmax] = block.box_2d;
-                    const padPctY = 0.6;
+                    const padPctY = 0.5;
                     const padPctX = 0.4;
                     const topPct = Math.max(0, ymin / 10 - padPctY);
                     const leftPct = Math.max(0, xmin / 10 - padPctX);
@@ -724,8 +756,21 @@ export default function ImageScanTranslator({
                       imgRenderedSize.h > 0
                         ? ((ymax - ymin) / 1000) * imgRenderedSize.h
                         : ((ymax - ymin) / 10) * 3.5;
-                    const baseFontSize = Math.max(7, Math.min(20, boxHeightPx * 0.68));
-                    const activeFontSize = Math.max(10, Math.min(20, boxHeightPx * 0.78));
+                    const boxWidthPx =
+                      imgRenderedSize.w > 0
+                        ? ((xmax - xmin) / 1000) * imgRenderedSize.w
+                        : ((xmax - xmin) / 10) * 6;
+
+                    // Estimate largest font size that fits ALL characters inside the detected box area
+                    const areaFactor = Math.sqrt(
+                      Math.max(100, boxWidthPx * boxHeightPx * 0.92) /
+                        Math.max(1, block.translated.length * 0.62)
+                    );
+                    const baseFontSize = Math.max(
+                      8,
+                      Math.min(19, Math.min(boxHeightPx * 0.72, areaFactor))
+                    );
+                    const activeFontSize = Math.max(12, Math.min(18, baseFontSize * 1.15));
 
                     return (
                       <button
@@ -737,18 +782,20 @@ export default function ImageScanTranslator({
                         style={{
                           top: `${topPct}%`,
                           left: `${leftPct}%`,
-                          width: `${widthPct}%`,
+                          width: isActive ? "auto" : `${widthPct}%`,
+                          minWidth: `${widthPct}%`,
+                          maxWidth: isActive ? `${Math.max(widthPct, 94 - leftPct)}%` : undefined,
                           minHeight: `${heightPct}%`,
                           fontSize: `${(isActive ? activeFontSize : baseFontSize).toFixed(1)}px`,
-                          lineHeight: 1.08,
+                          lineHeight: 1.15,
                         }}
-                        className={`absolute flex items-center justify-center text-center font-semibold px-1 rounded-[4px] transition-all cursor-pointer overflow-hidden ${
+                        className={`absolute flex items-center justify-center text-center font-semibold px-1.5 py-0.5 rounded-[4px] whitespace-normal break-words transition-all cursor-pointer ${
                           isActive
-                            ? "bg-[#1D4ED8] text-white ring-2 ring-white shadow-md z-20"
-                            : "bg-white text-slate-900 ring-1 ring-slate-300/80 shadow-[0_1px_2px_rgba(15,23,42,0.08)] hover:bg-blue-50 hover:ring-[#1D4ED8]/60 hover:z-10"
+                            ? "bg-[#1D4ED8] text-white ring-2 ring-white shadow-lg z-30"
+                            : "bg-white text-slate-900 ring-1 ring-slate-300/80 shadow-[0_1px_2px_rgba(15,23,42,0.08)] hover:bg-blue-50 hover:ring-[#1D4ED8]/60 hover:z-20"
                         }`}
                       >
-                        <span className={boxHeightPx < 24 && !isActive ? "truncate" : "line-clamp-4 break-words"}>
+                        <span className="w-full whitespace-normal break-words">
                           {block.translated}
                         </span>
                       </button>

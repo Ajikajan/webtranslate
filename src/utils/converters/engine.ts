@@ -111,6 +111,49 @@ async function runServerOcr(
   return String(data?.text || "");
 }
 
+let ghostscriptAvailable: boolean | null = null;
+
+async function prepareOcrImageIfLarge(file: File): Promise<{ base64: string; mime: string }> {
+  const rawMime =
+    file.type ||
+    (getExtension(file.name) === "pdf"
+      ? "application/pdf"
+      : getExtension(file.name) === "png"
+      ? "image/png"
+      : "image/jpeg");
+
+  // Only compress input sent to vision OCR when image > 3.5 MB (never alters format converter outputs)
+  if (!rawMime.startsWith("image/") || file.size <= 3.5 * 1024 * 1024) {
+    return { base64: await fileToBase64(file), mime: rawMime };
+  }
+
+  const url = URL.createObjectURL(file);
+  const canvas = document.createElement("canvas");
+  try {
+    const img = await loadImageElement(url);
+    const maxDim = 2200;
+    const natW = img.naturalWidth || img.width;
+    const natH = img.naturalHeight || img.height;
+    const scale = Math.min(1, maxDim / Math.max(natW, natH));
+    canvas.width = Math.max(1, Math.round(natW * scale));
+    canvas.height = Math.max(1, Math.round(natH * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { base64: await fileToBase64(file), mime: rawMime };
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.9)
+    );
+    if (!blob) return { base64: await fileToBase64(file), mime: rawMime };
+    return { base64: await fileToBase64(blob), mime: "image/jpeg" };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    URL.revokeObjectURL(url);
+  }
+}
+
 function makeOutput(
   name: string,
   blob: Blob,
@@ -181,6 +224,8 @@ async function convertImageFile(
       );
     });
     const outName = `${stripExtension(file.name)}.${format}`;
+    canvas.width = 0;
+    canvas.height = 0;
     return makeOutput(outName, blob, { previewImageUrl: URL.createObjectURL(blob) });
   } finally {
     URL.revokeObjectURL(srcUrl);
@@ -507,22 +552,27 @@ export async function runConversion(
       const bytes = await file.arrayBuffer();
       let candidateBlob: Blob | null = null;
 
-      // Try lossless-text Ghostscript vector compression on server first
-      try {
-        const base64Data = await fileToBase64(file);
-        const res = await fetch("/api/compress-pdf", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ base64Data, level }),
-        });
-        if (res.ok) {
-          const gsBlob = await res.blob();
-          if (gsBlob.size > 0 && gsBlob.size < file.size) {
-            candidateBlob = gsBlob;
+      // Try lossless-text Ghostscript vector compression on server first (skip if known unavailable or >30 MB)
+      if (ghostscriptAvailable !== false && file.size <= 30 * 1024 * 1024) {
+        try {
+          const base64Data = await fileToBase64(file);
+          const res = await fetch("/api/compress-pdf", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ base64Data, level }),
+          });
+          if (res.status === 501) {
+            ghostscriptAvailable = false;
+          } else if (res.ok) {
+            ghostscriptAvailable = true;
+            const gsBlob = await res.blob();
+            if (gsBlob.size > 0 && gsBlob.size < file.size) {
+              candidateBlob = gsBlob;
+            }
           }
+        } catch {
+          // Fallback to pdf-lib object stream optimization below
         }
-      } catch {
-        // Fallback to pdf-lib object stream optimization below
       }
 
       if (!candidateBlob) {
@@ -551,7 +601,7 @@ export async function runConversion(
       for (let i = 0; i < pages.length; i++) {
         const pNum = pages[i];
         report(`Merender halaman ${pNum} (${i + 1}/${pages.length})...`, ((i + 1) / pages.length) * 90);
-        const { blob } = await renderPdfPageToBlob(pdf, pNum, scale, format, quality);
+        const { blob } = await renderPdfPageToBlob(pdf, pNum, scale, format, quality, false);
         outputs.push(
           makeOutput(`${stripExtension(file.name)}-hal-${pNum}.${format}`, blob, {
             previewImageUrl: URL.createObjectURL(blob),
@@ -718,14 +768,7 @@ export async function runConversion(
       if (!file) throw new Error("Pilih gambar atau PDF hasil scan.");
       const target = options.targetFormat || "docx";
       report("Membaca file untuk OCR...", 25);
-      const base64 = await fileToBase64(file);
-      const mime =
-        file.type ||
-        (getExtension(file.name) === "pdf"
-          ? "application/pdf"
-          : getExtension(file.name) === "png"
-          ? "image/png"
-          : "image/jpeg");
+      const { base64, mime } = await prepareOcrImageIfLarge(file);
       report("Mengekstrak teks & tabel dengan AI Vision OCR...", 60);
       const extracted = await runServerOcr(base64, mime, target === "md" || target === "docx" || target === "pdf" ? "markdown" : "text");
       const baseName = `${stripExtension(file.name)}-ocr`;

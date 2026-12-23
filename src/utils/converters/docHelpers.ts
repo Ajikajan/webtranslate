@@ -135,8 +135,11 @@ export async function wordToPdfFidelity(
       const widthPx = Math.max(100, Math.ceil(rect.width || section.offsetWidth || 794));
       const heightPx = Math.max(100, Math.ceil(rect.height || section.offsetHeight || 1123));
 
+      // Keep canvas safely inside browser pixel-area limits on giant pages or multi-MB docs
+      const safeScale = Math.min(2, Math.max(1, Math.sqrt(8_000_000 / Math.max(1, widthPx * heightPx))));
+
       const canvas = await html2canvas(section, {
-        scale: 2,
+        scale: safeScale,
         useCORS: true,
         allowTaint: false,
         backgroundColor: "#FFFFFF",
@@ -150,8 +153,13 @@ export async function wordToPdfFidelity(
       const heightPt = (heightPx * 72) / 96;
       const orientation = widthPt > heightPt ? "landscape" : "portrait";
       doc.addPage([widthPt, heightPt], orientation);
-      const imgData = canvas.toDataURL("image/jpeg", 0.94);
+      const imgData = canvas.toDataURL("image/jpeg", 0.96);
       doc.addImage(imgData, "JPEG", 0, 0, widthPt, heightPt, undefined, "FAST");
+
+      // Release GPU/RAM canvas buffer immediately before rendering next page
+      canvas.width = 0;
+      canvas.height = 0;
+      if (i % 2 === 1) await new Promise((r) => setTimeout(r, 0));
     }
 
     onProgress?.("Menyimpan file PDF...", 95);
@@ -205,36 +213,37 @@ export async function htmlToPdfFidelity(
     const fullHeight = Math.max(100, idoc.body.scrollHeight);
     iframe.style.height = `${fullHeight}px`;
 
-    onProgress?.("Merender tampilan dengan presisi...", 55);
-    const fullCanvas = await html2canvas(idoc.body, {
-      scale: 2,
-      useCORS: true,
-      allowTaint: false,
-      backgroundColor: "#FFFFFF",
-      logging: false,
-      width: renderWidthPx,
-      height: fullHeight,
-    });
-
+    // Render page-by-page slice so huge multi-MB HTML/Markdown documents never hit max canvas height limits
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: pageSize, compress: true });
-    const sliceHeightPx = Math.floor((contentHeightMm * fullCanvas.width) / contentWidthMm);
-    const totalPages = Math.max(1, Math.ceil(fullCanvas.height / sliceHeightPx));
+    const sliceHeightCssPx = Math.max(100, Math.floor((contentHeightMm * renderWidthPx) / contentWidthMm));
+    const totalPages = Math.max(1, Math.ceil(fullHeight / sliceHeightCssPx));
 
     for (let p = 0; p < totalPages; p++) {
-      onProgress?.(`Menyusun halaman ${p + 1} dari ${totalPages}...`, 60 + ((p + 1) / totalPages) * 35);
+      onProgress?.(`Menyusun halaman ${p + 1} dari ${totalPages}...`, 35 + ((p + 1) / totalPages) * 60);
       if (p > 0) doc.addPage();
-      const srcY = p * sliceHeightPx;
-      const srcH = Math.min(sliceHeightPx, fullCanvas.height - srcY);
-      const sliceCanvas = document.createElement("canvas");
-      sliceCanvas.width = fullCanvas.width;
-      sliceCanvas.height = srcH;
-      const sctx = sliceCanvas.getContext("2d");
-      if (!sctx) continue;
-      sctx.fillStyle = "#FFFFFF";
-      sctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
-      sctx.drawImage(fullCanvas, 0, srcY, fullCanvas.width, srcH, 0, 0, fullCanvas.width, srcH);
-      const renderedHmm = (srcH * contentWidthMm) / fullCanvas.width;
-      doc.addImage(sliceCanvas.toDataURL("image/jpeg", 0.94), "JPEG", marginMm, marginMm, contentWidthMm, renderedHmm, undefined, "FAST");
+      const srcY = p * sliceHeightCssPx;
+      const srcH = Math.min(sliceHeightCssPx, fullHeight - srcY);
+      const safeScale = Math.min(2, Math.max(1, Math.sqrt(6_000_000 / Math.max(1, renderWidthPx * srcH))));
+
+      const pageCanvas = await html2canvas(idoc.body, {
+        scale: safeScale,
+        useCORS: true,
+        allowTaint: false,
+        backgroundColor: "#FFFFFF",
+        logging: false,
+        x: 0,
+        y: srcY,
+        width: renderWidthPx,
+        height: srcH,
+        windowWidth: renderWidthPx,
+        windowHeight: Math.min(fullHeight, srcH + 120),
+      });
+
+      const renderedHmm = (srcH * contentWidthMm) / renderWidthPx;
+      doc.addImage(pageCanvas.toDataURL("image/jpeg", 0.95), "JPEG", marginMm, marginMm, contentWidthMm, renderedHmm, undefined, "FAST");
+      pageCanvas.width = 0;
+      pageCanvas.height = 0;
+      if (p % 2 === 1) await new Promise((r) => setTimeout(r, 0));
     }
 
     return doc.output("blob");
@@ -285,32 +294,49 @@ export async function renderPdfPageToBlob(
   pageNumber: number,
   scale = 2,
   format: "png" | "jpg" | "webp" = "png",
-  quality = 0.92
+  quality = 0.92,
+  includeDataUrl = true
 ): Promise<{ blob: Blob; dataUrl: string; width: number; height: number }> {
   const page = await pdf.getPage(pageNumber);
-  const viewport = page.getViewport({ scale });
+  const vpBase = page.getViewport({ scale: 1 });
+  const maxPixels = 6_000_000;
+  const requestedPixels = vpBase.width * vpBase.height * scale * scale;
+  const safeScale =
+    requestedPixels > maxPixels
+      ? Math.max(0.75, scale * Math.sqrt(maxPixels / requestedPixels))
+      : scale;
+  const viewport = page.getViewport({ scale: safeScale });
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.floor(viewport.width));
   canvas.height = Math.max(1, Math.floor(viewport.height));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas 2D context tidak tersedia di browser.");
 
-  ctx.fillStyle = "#FFFFFF";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D context tidak tersedia di browser.");
 
-  await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const mime = format === "jpg" ? "image/jpeg" : format === "webp" ? "image/webp" : "image/png";
-  const dataUrl = canvas.toDataURL(mime, quality);
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error("Gagal merender halaman ke gambar."))),
-      mime,
-      quality
-    );
-  });
+    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
 
-  return { blob, dataUrl, width: canvas.width, height: canvas.height };
+    const mime = format === "jpg" ? "image/jpeg" : format === "webp" ? "image/webp" : "image/png";
+    const width = canvas.width;
+    const height = canvas.height;
+    const dataUrl = includeDataUrl ? canvas.toDataURL(mime, quality) : "";
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Gagal merender halaman ke gambar."))),
+        mime,
+        quality
+      );
+    });
+
+    return { blob, dataUrl, width, height };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    page.cleanup();
+  }
 }
 
 export async function loadPdfDocument(bytes: ArrayBuffer): Promise<pdfjsLib.PDFDocumentProxy> {
@@ -367,7 +393,8 @@ export async function pdfToDocxFidelity(
       onProgress?.(`Menyalin tampilan persis halaman ${p} dari ${pdf.numPages}...`, (p / pdf.numPages) * 85);
       const page = await pdf.getPage(p);
       const vp1 = page.getViewport({ scale: 1 });
-      const { blob } = await renderPdfPageToBlob(pdf, p, 2.4, "png", 1);
+      const exactScale = pdf.numPages > 12 ? 1.75 : 2.15;
+      const { blob } = await renderPdfPageToBlob(pdf, p, exactScale, "png", 1, false);
       const imgBytes = new Uint8Array(await blob.arrayBuffer());
 
       // Exact Word TWIP dimensions (1 pt = 20 twips), zero margin so page is 1:1 with PDF
@@ -400,6 +427,8 @@ export async function pdfToDocxFidelity(
       const txtContent = await page.getTextContent();
       const pageStr = txtContent.items.map((it) => ("str" in it ? it.str : "")).join(" ").trim();
       if (pageStr) previewParts.push(pageStr);
+      page.cleanup();
+      if (p % 3 === 0) await new Promise((r) => setTimeout(r, 0));
     }
 
     onProgress?.("Menyusun file Word (.docx) identik...", 94);
@@ -839,12 +868,14 @@ export async function extractDocumentTextForTranslator(file: File): Promise<stri
 }
 
 export async function fileToBase64(file: File | Blob): Promise<string> {
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = result.indexOf(",");
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("Gagal membaca file sebagai base64."));
+    reader.readAsDataURL(file);
+  });
 }

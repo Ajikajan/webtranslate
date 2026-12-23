@@ -352,7 +352,7 @@ export default function ConverterView({
                       {activeTool.multiple
                         ? "Mendukung banyak file sekaligus"
                         : "Satu file per proses konversi"}{" "}
-                      · Format: {activeTool.shortFrom}
+                      · Format: {activeTool.shortFrom} · Mendukung file besar (&gt;1 MB) tanpa mengubah isi
                     </p>
                   )}
                   <button

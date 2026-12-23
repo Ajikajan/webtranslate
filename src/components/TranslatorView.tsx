@@ -101,6 +101,7 @@ export default function TranslatorView({
   const docInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const lastTranslatedRef = useRef<string>("");
+  const translationCacheRef = useRef<Map<string, string>>(new Map());
 
   // Sync if user re-opens a history entry
   useEffect(() => {
@@ -187,6 +188,16 @@ export default function TranslatorView({
     []
   );
 
+  const setCachedTranslation = useCallback((cacheKey: string, value: string) => {
+    const cache = translationCacheRef.current;
+    if (cache.has(cacheKey)) cache.delete(cacheKey);
+    cache.set(cacheKey, value);
+    if (cache.size > 150) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+  }, []);
+
   const runTranslate = useCallback(
     async (textOverride?: string, srcOverride?: string, tgtOverride?: string, toneOverride?: ToneKey) => {
       const text = (textOverride ?? sourceText).trim();
@@ -201,29 +212,20 @@ export default function TranslatorView({
         return;
       }
 
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      setIsTranslating(true);
-      setErrorMsg("");
-      setTranslatedText("");
-
-      try {
-        await streamSingleTranslation(text, src, tgt, selectedTone, controller.signal, (partial) => {
-          setTranslatedText(partial);
-        });
-        lastTranslatedRef.current = `${src}|${tgt}|${selectedTone}|${text}`;
-      } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") return;
-        setErrorMsg(err instanceof Error ? err.message : "Terjadi kesalahan saat menerjemahkan.");
-      } finally {
-        if (abortRef.current === controller) setIsTranslating(false);
-      }
-
-      // Parallel multi-language targets
+      // Fire extra comparison targets in true parallel alongside main target
       for (const extraTgt of extraTargets) {
+        const extraKey = `${src}|${extraTgt}|${selectedTone}|${text}`;
+        const cachedExtra = translationCacheRef.current.get(extraKey);
         extraAbortRefs.current[extraTgt]?.abort();
+
+        if (cachedExtra !== undefined) {
+          setExtraOutputs((prev) => ({
+            ...prev,
+            [extraTgt]: { text: cachedExtra, loading: false, error: "" },
+          }));
+          continue;
+        }
+
         const extraCtrl = new AbortController();
         extraAbortRefs.current[extraTgt] = extraCtrl;
 
@@ -239,6 +241,7 @@ export default function TranslatorView({
           }));
         })
           .then((finalText) => {
+            if (finalText) setCachedTranslation(extraKey, finalText);
             setExtraOutputs((prev) => ({
               ...prev,
               [extraTgt]: { text: finalText, loading: false, error: "" },
@@ -256,11 +259,50 @@ export default function TranslatorView({
             }));
           });
       }
+
+      const mainKey = `${src}|${tgt}|${selectedTone}|${text}`;
+      const cachedMain = translationCacheRef.current.get(mainKey);
+      abortRef.current?.abort();
+
+      if (cachedMain !== undefined) {
+        setErrorMsg("");
+        setTranslatedText(cachedMain);
+        setIsTranslating(false);
+        lastTranslatedRef.current = mainKey;
+        return;
+      }
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setIsTranslating(true);
+      setErrorMsg("");
+      setTranslatedText("");
+
+      try {
+        const finalText = await streamSingleTranslation(
+          text,
+          src,
+          tgt,
+          selectedTone,
+          controller.signal,
+          (partial) => {
+            setTranslatedText(partial);
+          }
+        );
+        if (finalText) setCachedTranslation(mainKey, finalText);
+        lastTranslatedRef.current = mainKey;
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        setErrorMsg(err instanceof Error ? err.message : "Terjadi kesalahan saat menerjemahkan.");
+      } finally {
+        if (abortRef.current === controller) setIsTranslating(false);
+      }
     },
-    [sourceText, sourceLang, targetLang, tone, extraTargets, streamSingleTranslation]
+    [sourceText, sourceLang, targetLang, tone, extraTargets, streamSingleTranslation, setCachedTranslation]
   );
 
-  // Realtime debounced translation
+  // Realtime debounced translation (faster 200ms response for short phrases, immediate on cache hit)
   useEffect(() => {
     if (!realtimeEnabled) return;
     const trimmed = sourceText.trim();
@@ -274,9 +316,15 @@ export default function TranslatorView({
     const key = `${sourceLang}|${targetLang}|${tone}|${trimmed}`;
     if (key === lastTranslatedRef.current && extraTargets.length === 0) return;
 
+    if (translationCacheRef.current.has(key) && extraTargets.length === 0) {
+      runTranslate(trimmed, sourceLang, targetLang, tone);
+      return;
+    }
+
+    const delayMs = trimmed.length <= 200 ? 200 : 320;
     const timer = window.setTimeout(() => {
       runTranslate(trimmed, sourceLang, targetLang, tone);
-    }, 450);
+    }, delayMs);
 
     return () => window.clearTimeout(timer);
   }, [sourceText, sourceLang, targetLang, tone, realtimeEnabled, extraTargets, runTranslate]);
