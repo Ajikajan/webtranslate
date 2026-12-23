@@ -6,10 +6,13 @@ import {
   deobfuscateOdttf,
   detectNonLatinScripts,
   extractCssFontFamily,
+  extractDocxThemeFontMap,
   extractFontFamiliesFromCss,
   extractFontFamiliesFromDocxXml,
   extractPrimaryFontFromDocxXml,
   getFontFallbackSpec,
+  patchDocxRFontsXml,
+  replaceDocxThemeFontVars,
 } from "./fontLoader";
 
 test("cleanPdfFontName strips subset prefixes and style suffixes", () => {
@@ -99,4 +102,45 @@ test("buildGoogleFontsCss2Url encodes spaces and variants", () => {
     buildGoogleFontsCss2Url("Anton", "simple"),
     "https://fonts.googleapis.com/css2?family=Anton&display=swap"
   );
+});
+
+test("extractDocxThemeFontMap, patchDocxRFontsXml, and replaceDocxThemeFontVars resolve all Word theme and hAnsi/cs fonts", () => {
+  const themeXml = `
+    <a:fontScheme name="Office">
+      <a:majorFont><a:latin typeface="Playfair Display"/><a:ea typeface="Noto Sans JP"/><a:cs typeface="Traditional Arabic"/></a:majorFont>
+      <a:minorFont><a:latin typeface="Times New Roman"/><a:ea typeface="Yu Gothic"/><a:cs typeface="Simplified Arabic"/></a:minorFont>
+    </a:fontScheme>
+  `;
+  const themeMap = extractDocxThemeFontMap(themeXml);
+  assert.equal(themeMap.majorHAnsi, "Playfair Display");
+  assert.equal(themeMap.majorAscii, "Playfair Display");
+  assert.equal(themeMap.minorHAnsi, "Times New Roman");
+  assert.equal(themeMap.minorAscii, "Times New Roman");
+  assert.equal(themeMap.majorEastAsia, "Noto Sans JP");
+  assert.equal(themeMap.minorBidi, "Simplified Arabic");
+
+  const rawXml = [
+    `<w:rFonts w:asciiTheme="minorAscii" w:hAnsiTheme="minorHAnsi"/>`,
+    `<w:rFonts w:hAnsi="Georgia"/>`,
+    `<w:rFonts w:cs="Traditional Arabic"/>`,
+    `<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>`,
+  ].join("");
+  const patched = patchDocxRFontsXml(rawXml, themeMap);
+  assert.equal(patched.changed, true);
+  assert.ok(patched.xml.includes(`w:ascii="Times New Roman"`));
+  assert.ok(!patched.xml.includes(`w:asciiTheme="minorAscii"`));
+  assert.ok(patched.xml.includes(`w:ascii="Georgia"`));
+  assert.ok(patched.xml.includes(`w:ascii="Traditional Arabic"`));
+  assert.ok(patched.xml.includes(`w:ascii="Arial"`));
+
+  const css = `font-family: var(--docx-majorHAnsi-font); color: var(--docx-dk1-color); font-family: var(--docx-minorAscii-font);`;
+  const replaced = replaceDocxThemeFontVars(css, themeMap);
+  assert.equal(
+    replaced,
+    `font-family: 'Playfair Display'; color: var(--docx-dk1-color); font-family: 'Times New Roman';`
+  );
+
+  // Normal default style fallback in extractPrimaryFontFromDocxXml
+  const normalStyles = `<w:style w:type="paragraph" w:default="1"><w:rPr><w:rFonts w:asciiTheme="minorHAnsi"/></w:rPr></w:style>`;
+  assert.equal(extractPrimaryFontFromDocxXml(themeXml, normalStyles, ""), "Times New Roman");
 });

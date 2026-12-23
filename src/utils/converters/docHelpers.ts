@@ -31,6 +31,7 @@ import {
   ensureHtmlFontsLoaded,
   getPrimaryFontFromDocxBytes,
   inspectAndLoadDocxFonts,
+  replaceDocxThemeFontVars,
 } from "./fontLoader";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -75,10 +76,13 @@ ${body}
 </html>`;
 }
 
-export async function waitForAssets(root: HTMLElement): Promise<void> {
-  if ("fonts" in document) {
+export async function waitForAssets(root: HTMLElement, targetDoc: globalThis.Document = document): Promise<void> {
+  if ("fonts" in targetDoc) {
     try {
-      await document.fonts.ready;
+      await Promise.race([
+        targetDoc.fonts.ready,
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
     } catch {
       // ignore font loading failures
     }
@@ -212,23 +216,42 @@ export async function wordToPdfFidelity(
     );
   }
 
-  const host = document.createElement("div");
-  host.style.position = "fixed";
-  host.style.left = "-99999px";
-  host.style.top = "0";
-  host.style.width = "1200px";
-  host.style.background = "#FFFFFF";
-  host.style.zIndex = "-1";
-  document.body.appendChild(host);
+  // Render inside a clean isolated iframe so VerbaFile's own app CSS (DM Sans, Plus Jakarta Sans, Tailwind resets)
+  // can NEVER override or bleed into Word document fonts, headings, tables, or margins.
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.left = "-99999px";
+  iframe.style.top = "0";
+  iframe.style.width = "1280px";
+  iframe.style.height = "1600px";
+  iframe.style.border = "0";
+  iframe.style.background = "#FFFFFF";
+  iframe.setAttribute("sandbox", "allow-same-origin");
+  document.body.appendChild(iframe);
 
-  const styleHost = document.createElement("div");
-  const movedStyles: HTMLStyleElement[] = [];
   let fontCleanup: (() => void) | undefined;
 
   try {
+    const idoc = iframe.contentDocument;
+    const iwin = iframe.contentWindow || window;
+    if (!idoc) throw new Error("Tidak dapat menyiapkan ruang pratinjau dokumen Word.");
+    idoc.open();
+    idoc.write(
+      `<!doctype html><html lang="id"><head><meta charset="utf-8"></head><body style="margin:0;padding:0;background:#FFFFFF;"></body></html>`
+    );
+    idoc.close();
+
+    const host = idoc.createElement("div");
+    host.style.background = "#FFFFFF";
+    idoc.body.appendChild(host);
+    const styleHost = idoc.createElement("div");
+
     onProgress?.("Memuat font asli & merender tata letak dokumen Word...", 20);
-    // Start embedded + metric-compatible Google Fonts loading in parallel with docx-preview rendering
-    const fontTask = inspectAndLoadDocxFonts(bytes);
+    // Patch missing w:ascii / w:hAnsi / w:cs / w:asciiTheme tags AND load embedded + metric-twin + Google Fonts into idoc
+    const fontInfo = await inspectAndLoadDocxFonts(bytes, idoc, iwin);
+    fontCleanup = fontInfo.cleanup;
+    const sourceBytes = fontInfo.preparedBytes;
+
     let renderedByPreview = false;
 
     const fullFidelityOpts = {
@@ -248,17 +271,17 @@ export async function wordToPdfFidelity(
     };
 
     try {
-      await renderAsync(bytes.slice(0), host, styleHost, fullFidelityOpts);
+      await renderAsync(sourceBytes.slice(0), host, styleHost, fullFidelityOpts);
       renderedByPreview = true;
     } catch {
       host.innerHTML = "";
       styleHost.innerHTML = "";
       onProgress?.("Memperbaiki struktur XML tanpa mengubah isi dokumen...", 24);
-      let candidateBytes = bytes;
+      let candidateBytes = sourceBytes;
       try {
-        candidateBytes = await sanitizeDocxForPreview(bytes);
+        candidateBytes = await sanitizeDocxForPreview(sourceBytes);
       } catch {
-        // proceed with original bytes
+        // proceed with prepared bytes
       }
 
       try {
@@ -273,9 +296,6 @@ export async function wordToPdfFidelity(
         renderedByPreview = false;
       }
     }
-
-    const fontInfo = await fontTask;
-    fontCleanup = fontInfo.cleanup;
 
     if (!renderedByPreview) {
       // Fallback: extract full content (text, headings, lists, tables, and embedded images) via Mammoth
@@ -296,18 +316,35 @@ export async function wordToPdfFidelity(
       );
     }
 
-    // Move docx-preview generated <style> tags into document.head so html2canvas-pro resolves every font & CSS rule reliably.
-    // Drop broken obfuscatedFont @font-face tags since loadEmbeddedDocxFonts already registered them via FontFace API.
+    // Set isolated base font strictly to the Word document's own primary font (never VerbaFile's DM Sans).
     const scriptSuffix =
       fontInfo.scriptFallbacks.length > 0
         ? `, ${fontInfo.scriptFallbacks.map((f) => `'${f.replace(/'/g, "\\'")}'`).join(", ")}`
         : "";
+    const baseFontStack = fontInfo.primaryFont
+      ? `'${fontInfo.primaryFont.replace(/'/g, "\\'")}'${scriptSuffix}`
+      : scriptSuffix
+      ? scriptSuffix.slice(2)
+      : "";
+
+    const baseStyle = idoc.createElement("style");
+    baseStyle.setAttribute("data-vf-docx-base", "1");
+    baseStyle.textContent = [
+      `html, body { margin: 0; padding: 0; background: #FFFFFF;${baseFontStack ? ` font-family: ${baseFontStack};` : ""} }`,
+      `.docx-wrapper { background: #FFFFFF !important; padding: 0 !important;${baseFontStack ? ` font-family: ${baseFontStack};` : ""} }`,
+      `section.docx { margin: 0 !important; box-shadow: none !important;${baseFontStack ? ` font-family: ${baseFontStack};` : ""} }`,
+    ].join("\n");
+    idoc.head.appendChild(baseStyle);
+
+    // Move docx-preview generated <style> tags into idoc.head, drop broken obfuscatedFont @font-face tags,
+    // and replace any remaining var(--docx-*-font) with properly quoted literal font names.
     const styleNodes = Array.from(styleHost.querySelectorAll("style"));
     for (const sNode of styleNodes) {
       let css = sNode.textContent || "";
       if (/@font-face/i.test(css) && /obfuscatedFont/i.test(css)) {
         continue;
       }
+      css = replaceDocxThemeFontVars(css, fontInfo.themeMap);
       if (scriptSuffix) {
         css = css.replace(/font-family\s*:\s*([^;}{]+)(;)/gi, (_m, val: string, semi: string) => {
           return `font-family: ${val}${scriptSuffix}${semi}`;
@@ -315,18 +352,37 @@ export async function wordToPdfFidelity(
       }
       sNode.textContent = css;
       sNode.setAttribute("data-vf-docx-style", "1");
-      document.head.appendChild(sNode);
-      movedStyles.push(sNode);
-    }
-    if (scriptSuffix) {
-      host.querySelectorAll<HTMLElement>("[style*='font-family']").forEach((el) => {
-        if (el.style.fontFamily) {
-          el.style.fontFamily = `${el.style.fontFamily}${scriptSuffix}`;
-        }
-      });
+      idoc.head.appendChild(sNode);
     }
 
-    await waitForAssets(host);
+    // Resolve any remaining inline var(--docx-*-font) and append script fallbacks directly
+    host.querySelectorAll<HTMLElement>("[style*='font-family'], [style*='--docx-']").forEach((el) => {
+      const rawStyle = el.getAttribute("style") || "";
+      if (rawStyle.includes("--docx-")) {
+        el.setAttribute("style", replaceDocxThemeFontVars(rawStyle, fontInfo.themeMap));
+      }
+      if (scriptSuffix && el.style.fontFamily) {
+        el.style.fontFamily = `${el.style.fontFamily}${scriptSuffix}`;
+      }
+    });
+
+    // Re-warm fonts now that docx-preview DOM nodes are attached inside idoc so newly referenced weights decode
+    if ("fonts" in idoc && fontInfo.families.length > 0) {
+      const warmTasks: Array<Promise<unknown>> = [];
+      for (const fam of fontInfo.families.slice(0, 20)) {
+        const safe = fam.replace(/"/g, '\\"');
+        warmTasks.push(idoc.fonts.load(`400 16px "${safe}"`).catch(() => []));
+        warmTasks.push(idoc.fonts.load(`700 16px "${safe}"`).catch(() => []));
+        warmTasks.push(idoc.fonts.load(`italic 400 16px "${safe}"`).catch(() => []));
+        warmTasks.push(idoc.fonts.load(`italic 700 16px "${safe}"`).catch(() => []));
+      }
+      await Promise.race([
+        Promise.allSettled(warmTasks),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
+
+    await waitForAssets(host, idoc);
 
     const pageSections = Array.from(host.querySelectorAll("section.docx")) as HTMLElement[];
     const targets = pageSections.length > 0 ? pageSections : [host];
@@ -405,9 +461,8 @@ export async function wordToPdfFidelity(
     onProgress?.("Menyimpan file PDF...", 95);
     return doc.output("blob");
   } finally {
-    for (const sNode of movedStyles) sNode.remove();
     fontCleanup?.();
-    host.remove();
+    iframe.remove();
   }
 }
 
@@ -460,7 +515,7 @@ export async function htmlToPdfFidelity(
       idoc.body.style.fontFamily = currentFam ? `${currentFam}, ${suffix}` : suffix;
     }
 
-    await waitForAssets(idoc.body);
+    await waitForAssets(idoc.body, idoc);
     const fullHeight = Math.max(100, idoc.body.scrollHeight);
     iframe.style.height = `${fullHeight}px`;
 

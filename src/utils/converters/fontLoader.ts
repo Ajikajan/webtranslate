@@ -48,6 +48,74 @@ const OFFICE_FONT_TWINS: Record<string, { twin: string; generic: "serif" | "sans
   "segoe ui": { twin: "Inter", generic: "sans-serif" },
   aptos: { twin: "Inter", generic: "sans-serif" },
   "aptos display": { twin: "Inter", generic: "sans-serif" },
+  "aptos narrow": { twin: "Barlow Condensed", generic: "sans-serif" },
+  "aptos serif": { twin: "Source Serif 4", generic: "serif" },
+  "aptos mono": { twin: "JetBrains Mono", generic: "monospace" },
+  "segoe ui light": { twin: "Inter", generic: "sans-serif" },
+  "segoe ui semibold": { twin: "Inter", generic: "sans-serif" },
+  "segoe ui symbol": { twin: "Noto Sans Symbols", generic: "sans-serif" },
+  "segoe print": { twin: "Kalam", generic: "cursive" },
+  "segoe script": { twin: "Dancing Script", generic: "cursive" },
+  "ink free": { twin: "Kalam", generic: "cursive" },
+  "bahnschrift": { twin: "Barlow", generic: "sans-serif" },
+  "gadugi": { twin: "Noto Sans", generic: "sans-serif" },
+  "ebrima": { twin: "Noto Sans", generic: "sans-serif" },
+  "leelawadee ui": { twin: "Noto Sans Thai", generic: "sans-serif" },
+  "sylfaen": { twin: "Noto Serif", generic: "serif" },
+  "baskerville old face": { twin: "Libre Baskerville", generic: "serif" },
+  "bell mt": { twin: "EB Garamond", generic: "serif" },
+  "californian fb": { twin: "EB Garamond", generic: "serif" },
+  "cooper black": { twin: "Fredoka", generic: "sans-serif" },
+  "goudy old style": { twin: "EB Garamond", generic: "serif" },
+  "lucida bright": { twin: "Lora", generic: "serif" },
+  "lucida fax": { twin: "Roboto Slab", generic: "serif" },
+  "centaur": { twin: "EB Garamond", generic: "serif" },
+  "pristina": { twin: "Kalam", generic: "cursive" },
+  "kristen itc": { twin: "Patrick Hand", generic: "cursive" },
+  "bradley hand itc": { twin: "Caveat", generic: "cursive" },
+  "bradley hand": { twin: "Caveat", generic: "cursive" },
+  "chalkboard": { twin: "Patrick Hand", generic: "cursive" },
+  "chalkboard se": { twin: "Patrick Hand", generic: "cursive" },
+  "marker felt": { twin: "Permanent Marker", generic: "cursive" },
+  "noteworthy": { twin: "Kalam", generic: "cursive" },
+  "vivaldi": { twin: "Great Vibes", generic: "cursive" },
+  "edwardian script itc": { twin: "Great Vibes", generic: "cursive" },
+  "french script mt": { twin: "Great Vibes", generic: "cursive" },
+  "freestyle script": { twin: "Dancing Script", generic: "cursive" },
+  "snell roundhand": { twin: "Great Vibes", generic: "cursive" },
+  "zapfino": { twin: "Great Vibes", generic: "cursive" },
+  "old english text mt": { twin: "UnifrakturMaguntia", generic: "serif" },
+  "american typewriter": { twin: "Special Elite", generic: "monospace" },
+  "sf pro": { twin: "Inter", generic: "sans-serif" },
+  "sf pro text": { twin: "Inter", generic: "sans-serif" },
+  "sf pro display": { twin: "Inter", generic: "sans-serif" },
+  "san francisco": { twin: "Inter", generic: "sans-serif" },
+  "sf mono": { twin: "JetBrains Mono", generic: "monospace" },
+  "new york": { twin: "Newsreader", generic: "serif" },
+  "gotham": { twin: "Montserrat", generic: "sans-serif" },
+  "proxima nova": { twin: "Plus Jakarta Sans", generic: "sans-serif" },
+  "brandon grotesque": { twin: "Josefin Sans", generic: "sans-serif" },
+  "circular": { twin: "DM Sans", generic: "sans-serif" },
+  "circular std": { twin: "DM Sans", generic: "sans-serif" },
+  "product sans": { twin: "Plus Jakarta Sans", generic: "sans-serif" },
+  "google sans": { twin: "Plus Jakarta Sans", generic: "sans-serif" },
+  "gilroy": { twin: "Plus Jakarta Sans", generic: "sans-serif" },
+  "sofia pro": { twin: "Nunito Sans", generic: "sans-serif" },
+  "museo sans": { twin: "Nunito Sans", generic: "sans-serif" },
+  "museo": { twin: "Arvo", generic: "serif" },
+  "din": { twin: "Barlow", generic: "sans-serif" },
+  "din pro": { twin: "Barlow", generic: "sans-serif" },
+  "univers": { twin: "Inter", generic: "sans-serif" },
+  "frutiger": { twin: "Source Sans 3", generic: "sans-serif" },
+  "myriad": { twin: "Source Sans 3", generic: "sans-serif" },
+  "minion": { twin: "Crimson Pro", generic: "serif" },
+  "adobe garamond pro": { twin: "EB Garamond", generic: "serif" },
+  "adobe caslon pro": { twin: "Libre Caslon Text", generic: "serif" },
+  "georgia pro": { twin: "Gelasio", generic: "serif" },
+  "verdana pro": { twin: "Noto Sans", generic: "sans-serif" },
+  "franklin gothic book": { twin: "Libre Franklin", generic: "sans-serif" },
+  "franklin gothic demi": { twin: "Libre Franklin", generic: "sans-serif" },
+  "franklin gothic heavy": { twin: "Libre Franklin", generic: "sans-serif" },
   tahoma: { twin: "Noto Sans", generic: "sans-serif" },
   verdana: { twin: "Noto Sans", generic: "sans-serif" },
   garamond: { twin: "EB Garamond", generic: "serif" },
@@ -302,22 +370,141 @@ export function extractFontFamiliesFromDocxXml(xmlStrings: string[]): string[] {
   return result;
 }
 
+export function extractDocxThemeFontMap(themeXml?: string | null): Record<string, string> {
+  const map: Record<string, string> = {};
+  if (!themeXml) return map;
+
+  const readGroup = (groupTag: "majorFont" | "minorFont", prefix: "major" | "minor") => {
+    const groupMatch = themeXml.match(new RegExp(`<a:${groupTag}[\\s\\S]*?<\\/a:${groupTag}>`, "i"));
+    if (!groupMatch) return;
+    const block = groupMatch[0];
+    const latin = block.match(/<a:latin\b[^>]*\btypeface="([^"]*)"/i)?.[1];
+    const ea = block.match(/<a:ea\b[^>]*\btypeface="([^"]*)"/i)?.[1];
+    const cs = block.match(/<a:cs\b[^>]*\btypeface="([^"]*)"/i)?.[1];
+    if (latin && isUsableFontFamily(latin)) {
+      const clean = cleanFontNameToken(latin);
+      map[`${prefix}HAnsi`] = clean;
+      map[`${prefix}Ascii`] = clean;
+    }
+    if (ea && isUsableFontFamily(ea)) map[`${prefix}EastAsia`] = cleanFontNameToken(ea);
+    if (cs && isUsableFontFamily(cs)) map[`${prefix}Bidi`] = cleanFontNameToken(cs);
+  };
+
+  readGroup("majorFont", "major");
+  readGroup("minorFont", "minor");
+  return map;
+}
+
+function getXmlAttr(attrs: string, name: string): string | undefined {
+  const m = attrs.match(new RegExp(`\\b${name}="([^"]*)"`, "i"));
+  return m?.[1];
+}
+
+function escapeXmlAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+}
+
+// Ensures docx-preview@0.4.1 sees EVERY font declared in OOXML — including w:hAnsi, w:hAnsiTheme,
+// w:eastAsiaTheme, w:cs, w:cstheme, and w:asciiTheme (which docx-preview partially ignores or leaves undefined).
+export function patchDocxRFontsXml(
+  xml: string,
+  themeMap: Record<string, string>
+): { xml: string; changed: boolean } {
+  if (!xml || !xml.includes("rFonts")) return { xml, changed: false };
+  let changed = false;
+
+  const updated = xml.replace(/<w:rFonts\b([^>]*?)(\/?)>/g, (full, rawAttrs: string, selfClose: string) => {
+    const ascii = getXmlAttr(rawAttrs, "w:ascii");
+    const asciiTheme = getXmlAttr(rawAttrs, "w:asciiTheme");
+    const hAnsi = getXmlAttr(rawAttrs, "w:hAnsi");
+    const hAnsiTheme = getXmlAttr(rawAttrs, "w:hAnsiTheme");
+    const eastAsia = getXmlAttr(rawAttrs, "w:eastAsia");
+    const eastAsiaTheme = getXmlAttr(rawAttrs, "w:eastAsiaTheme");
+    const cs = getXmlAttr(rawAttrs, "w:cs");
+    const csTheme = getXmlAttr(rawAttrs, "w:cstheme") || getXmlAttr(rawAttrs, "w:csTheme");
+
+    // Pick best literal font name if w:ascii is missing OR if w:asciiTheme is used (avoid undefined CSS vars)
+    let resolved: string | undefined;
+    if (ascii && isUsableFontFamily(ascii)) {
+      return full;
+    }
+    if (asciiTheme && themeMap[asciiTheme]) {
+      resolved = themeMap[asciiTheme];
+    } else if (hAnsi && isUsableFontFamily(hAnsi)) {
+      resolved = cleanFontNameToken(hAnsi);
+    } else if (hAnsiTheme && themeMap[hAnsiTheme]) {
+      resolved = themeMap[hAnsiTheme];
+    } else if (eastAsia && isUsableFontFamily(eastAsia)) {
+      resolved = cleanFontNameToken(eastAsia);
+    } else if (eastAsiaTheme && themeMap[eastAsiaTheme]) {
+      resolved = themeMap[eastAsiaTheme];
+    } else if (cs && isUsableFontFamily(cs)) {
+      resolved = cleanFontNameToken(cs);
+    } else if (csTheme && themeMap[csTheme]) {
+      resolved = themeMap[csTheme];
+    }
+
+    if (!resolved) return full;
+    changed = true;
+    // Strip w:asciiTheme so docx-preview uses the literal font-family instead of var(--docx-*-font)
+    let nextAttrs = rawAttrs.replace(/\s+\bw:asciiTheme="[^"]*"/gi, "");
+    if (/\bw:ascii="[^"]*"/i.test(nextAttrs)) {
+      nextAttrs = nextAttrs.replace(/\bw:ascii="[^"]*"/i, `w:ascii="${escapeXmlAttr(resolved)}"`);
+    } else {
+      nextAttrs = ` w:ascii="${escapeXmlAttr(resolved)}"${nextAttrs}`;
+    }
+    return `<w:rFonts${nextAttrs}${selfClose}>`;
+  });
+
+  return { xml: updated, changed };
+}
+
+export function replaceDocxThemeFontVars(css: string, themeMap: Record<string, string>): string {
+  if (!css || !css.includes("--docx-")) return css;
+  return css.replace(/var\(--docx-([a-zA-Z]+)-font\)/g, (match, key: string) => {
+    const mapped = themeMap[key];
+    if (!mapped) return match;
+    return `'${mapped.replace(/'/g, "\\'")}'`;
+  });
+}
+
+function resolveFontFromRFontsBlock(block: string, themeMap: Record<string, string>): string | undefined {
+  const rFontTag = block.match(/<w:rFonts\b[^>]*\/?>/i)?.[0];
+  if (!rFontTag) return undefined;
+  const ascii = getXmlAttr(rFontTag, "w:ascii");
+  if (ascii && isUsableFontFamily(ascii)) return cleanFontNameToken(ascii);
+  const asciiTheme = getXmlAttr(rFontTag, "w:asciiTheme");
+  if (asciiTheme && themeMap[asciiTheme]) return themeMap[asciiTheme];
+  const hAnsi = getXmlAttr(rFontTag, "w:hAnsi");
+  if (hAnsi && isUsableFontFamily(hAnsi)) return cleanFontNameToken(hAnsi);
+  const hAnsiTheme = getXmlAttr(rFontTag, "w:hAnsiTheme");
+  if (hAnsiTheme && themeMap[hAnsiTheme]) return themeMap[hAnsiTheme];
+  const cs = getXmlAttr(rFontTag, "w:cs");
+  if (cs && isUsableFontFamily(cs)) return cleanFontNameToken(cs);
+  return undefined;
+}
+
 export function extractPrimaryFontFromDocxXml(
   themeXml?: string | null,
   stylesXml?: string | null,
   documentXml?: string | null
 ): string | undefined {
+  const themeMap = extractDocxThemeFontMap(themeXml);
   if (stylesXml) {
     const docDefaultsMatch = stylesXml.match(/<w:docDefaults[\s\S]*?<\/w:docDefaults>/i);
     if (docDefaultsMatch) {
-      const rFont = docDefaultsMatch[0].match(/\bw:(?:ascii|hAnsi)="([^"]+)"/i);
-      if (rFont && isUsableFontFamily(rFont[1])) return cleanFontNameToken(rFont[1]);
+      const f = resolveFontFromRFontsBlock(docDefaultsMatch[0], themeMap);
+      if (f) return f;
+    }
+    const normalStyleMatch = stylesXml.match(
+      /<w:style\b[^>]*w:type="paragraph"[^>]*w:default="1"[^>]*>[\s\S]*?<\/w:style>/i
+    );
+    if (normalStyleMatch) {
+      const f = resolveFontFromRFontsBlock(normalStyleMatch[0], themeMap);
+      if (f) return f;
     }
   }
-  if (themeXml) {
-    const minorMatch = themeXml.match(/<a:minorFont[\s\S]*?<a:latin\b[^>]*\btypeface="([^"]+)"/i);
-    if (minorMatch && isUsableFontFamily(minorMatch[1])) return cleanFontNameToken(minorMatch[1]);
-  }
+  if (themeMap.minorHAnsi) return themeMap.minorHAnsi;
   const all = extractFontFamiliesFromDocxXml([documentXml || "", stylesXml || "", themeXml || ""]);
   return all[0];
 }
@@ -473,9 +660,29 @@ async function fetchGoogleFontCss(googleFamily: string): Promise<string> {
 
 function buildAliasedFontFaceCss(sourceCss: string, originalFamily: string): string {
   const safeOriginal = originalFamily.replace(/'/g, "\\'");
-  return sourceCss
-    .replace(/font-family\s*:\s*['"]?[^;'"]+['"]?\s*;/gi, `font-family: '${safeOriginal}';`)
-    .replace(/src\s*:\s*(url\()/gi, `src: local('${safeOriginal}'), $1`);
+  return sourceCss.replace(/@font-face\s*\{([^}]*)\}/gi, (_full, body: string) => {
+    const isItalic = /font-style\s*:\s*italic/i.test(body);
+    const weightMatch = body.match(/font-weight\s*:\s*(\d+)/i);
+    const weight = weightMatch ? Number(weightMatch[1]) : 400;
+    const isBold = weight >= 600;
+
+    // Build exact local() style variants so bold/italic NEVER collapse to Regular on Windows/macOS/iOS
+    const localCandidates: string[] = [];
+    if (!isBold && !isItalic) {
+      localCandidates.push(`local('${safeOriginal}')`);
+    } else if (isBold && !isItalic) {
+      localCandidates.push(`local('${safeOriginal} Bold')`, `local('${safeOriginal}-Bold')`);
+    } else if (!isBold && isItalic) {
+      localCandidates.push(`local('${safeOriginal} Italic')`, `local('${safeOriginal}-Italic')`);
+    } else {
+      localCandidates.push(`local('${safeOriginal} Bold Italic')`, `local('${safeOriginal}-BoldItalic')`);
+    }
+
+    const updatedBody = body
+      .replace(/font-family\s*:\s*['"]?[^;'"]+['"]?\s*;/gi, `font-family: '${safeOriginal}';`)
+      .replace(/src\s*:\s*(url\()/gi, `src: ${localCandidates.join(", ")}, $1`);
+    return `@font-face {${updatedBody}}`;
+  });
 }
 
 function resolveZipPath(basePath: string, target: string): string {
@@ -491,11 +698,16 @@ function resolveZipPath(basePath: string, target: string): string {
   return resolved.join("/");
 }
 
-async function loadEmbeddedDocxFonts(zip: JSZip): Promise<Set<string>> {
+async function loadEmbeddedDocxFonts(
+  zip: JSZip,
+  targetDoc: Document = document,
+  targetWin: Window & typeof globalThis = window
+): Promise<Set<string>> {
   const loadedFamilies = new Set<string>();
   const fontTableFile = zip.file("word/fontTable.xml");
   const relsFile = zip.file("word/_rels/fontTable.xml.rels");
-  if (!fontTableFile || !relsFile || typeof FontFace === "undefined") return loadedFamilies;
+  const FontFaceCtor = (targetWin as unknown as { FontFace?: typeof FontFace }).FontFace || globalThis.FontFace;
+  if (!fontTableFile || !relsFile || typeof FontFaceCtor === "undefined") return loadedFamilies;
 
   try {
     const [fontTableXml, relsXml] = await Promise.all([
@@ -554,12 +766,12 @@ async function loadEmbeddedDocxFonts(zip: JSZip): Promise<Set<string>> {
                 cleanBytes.byteOffset,
                 cleanBytes.byteOffset + cleanBytes.byteLength
               ) as ArrayBuffer;
-              const face = new FontFace(familyName, ab, {
+              const face = new FontFaceCtor(familyName, ab, {
                 weight: spec.weight,
                 style: spec.style,
               });
               await face.load();
-              document.fonts.add(face);
+              targetDoc.fonts.add(face);
               loadedFamilies.add(familyName.toLowerCase());
             } catch {
               // ignore corrupted or unsupported embedded font file
@@ -669,13 +881,19 @@ async function ensureFontsInDocument(
 }
 
 export async function inspectAndLoadDocxFonts(
-  bytes: ArrayBuffer
+  bytes: ArrayBuffer,
+  targetDoc: Document = document,
+  targetWin: Window = window
 ): Promise<{
+  preparedBytes: ArrayBuffer;
+  themeMap: Record<string, string>;
   families: string[];
   primaryFont?: string;
   scriptFallbacks: string[];
   cleanup: () => void;
 }> {
+  let preparedBytes = bytes;
+  let themeMap: Record<string, string> = {};
   let embeddedFamilies = new Set<string>();
   let primaryFont: string | undefined;
   let families: string[] = [];
@@ -684,7 +902,7 @@ export async function inspectAndLoadDocxFonts(
 
   try {
     const zip = await JSZip.loadAsync(bytes.slice(0));
-    embeddedFamilies = await loadEmbeddedDocxFonts(zip);
+    embeddedFamilies = await loadEmbeddedDocxFonts(zip, targetDoc, targetWin as Window & typeof globalThis);
 
     const readIfExists = async (path: string) => {
       const f = zip.file(path);
@@ -698,6 +916,33 @@ export async function inspectAndLoadDocxFonts(
       readIfExists("word/fontTable.xml"),
     ]);
 
+    themeMap = extractDocxThemeFontMap(themeXml);
+
+    // Patch ALL Word XML parts that contain w:rFonts missing w:ascii or using w:asciiTheme / w:hAnsi / w:cs
+    const xmlTargets = Object.keys(zip.files).filter(
+      (name) =>
+        name.startsWith("word/") &&
+        name.endsWith(".xml") &&
+        !zip.files[name].dir &&
+        !name.includes("theme") &&
+        !name.includes("fontTable")
+    );
+    let zipModified = false;
+    for (const path of xmlTargets) {
+      const f = zip.file(path);
+      if (!f) continue;
+      const raw = path === "word/document.xml" ? docXml : path === "word/styles.xml" ? stylesXml : await f.async("string");
+      if (!raw.includes("rFonts")) continue;
+      const patched = patchDocxRFontsXml(raw, themeMap);
+      if (patched.changed) {
+        zip.file(path, patched.xml);
+        zipModified = true;
+      }
+    }
+    if (zipModified) {
+      preparedBytes = await zip.generateAsync({ type: "arraybuffer", compression: "DEFLATE" });
+    }
+
     // Prioritize fonts actually referenced in document.xml, styles.xml, and theme1.xml BEFORE unused entries in fontTable.xml
     families = extractFontFamiliesFromDocxXml([docXml, stylesXml, themeXml, fontTableXml]);
     primaryFont = extractPrimaryFontFromDocxXml(themeXml, stylesXml, docXml);
@@ -706,7 +951,7 @@ export async function inspectAndLoadDocxFonts(
     const plainSample = docXml.replace(/<[^>]+>/g, " ").slice(0, 60000);
     scriptFallbacks = detectNonLatinScripts(plainSample);
 
-    const res = await ensureFontsInDocument(document, families, embeddedFamilies, scriptFallbacks);
+    const res = await ensureFontsInDocument(targetDoc, families, embeddedFamilies, scriptFallbacks);
     styleEl = res.styleEl;
     scriptFallbacks = res.fallbackFamilies;
   } catch {
@@ -714,6 +959,8 @@ export async function inspectAndLoadDocxFonts(
   }
 
   return {
+    preparedBytes,
+    themeMap,
     families,
     primaryFont,
     scriptFallbacks,
