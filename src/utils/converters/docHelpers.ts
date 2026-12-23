@@ -89,11 +89,46 @@ export async function waitForAssets(root: HTMLElement): Promise<void> {
   await new Promise((r) => setTimeout(r, 60));
 }
 
-// High-fidelity Word (.docx) -> PDF using docx-preview (preserves tables, images, fonts, colors, margins, headers/footers)
+function isLegacyDocBinary(bytes: ArrayBuffer): boolean {
+  if (bytes.byteLength < 4) return false;
+  const sig = new Uint8Array(bytes, 0, 4);
+  return sig[0] === 0xd0 && sig[1] === 0xcf && sig[2] === 0x11 && sig[3] === 0xe0;
+}
+
+function wrapMammothHtmlForPdf(innerHtml: string): string {
+  return `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { font-family: "DM Sans", system-ui, -apple-system, sans-serif; color: #0f172a; line-height: 1.55; font-size: 13px; }
+    h1 { font-size: 24px; line-height: 1.25; margin: 0 0 12px; font-weight: 700; }
+    h2 { font-size: 19px; line-height: 1.3; margin: 18px 0 8px; font-weight: 700; }
+    h3 { font-size: 15px; line-height: 1.35; margin: 14px 0 6px; font-weight: 600; }
+    p { margin: 0 0 8px; }
+    ul, ol { margin: 4px 0 10px 22px; padding: 0; }
+    li { margin-bottom: 3px; }
+    table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 12px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; font-weight: 600; }
+    img { max-width: 100%; height: auto; margin: 6px 0; }
+  </style>
+</head>
+<body>${innerHtml}</body>
+</html>`;
+}
+
+// High-fidelity Word (.docx) -> PDF using docx-preview, with safe compatibility retry & Mammoth HTML fallback
 export async function wordToPdfFidelity(
   bytes: ArrayBuffer,
   onProgress?: (label: string, percent: number) => void
 ): Promise<Blob> {
+  if (isLegacyDocBinary(bytes)) {
+    throw new Error(
+      "File ini berformat Word lama (.doc). Simpan ulang sebagai .docx di Microsoft Word / Google Docs lalu unggah kembali."
+    );
+  }
+
   const host = document.createElement("div");
   host.style.position = "fixed";
   host.style.left = "-99999px";
@@ -105,20 +140,65 @@ export async function wordToPdfFidelity(
 
   try {
     onProgress?.("Merender tata letak asli dokumen Word...", 20);
-    await renderAsync(bytes.slice(0), host, undefined, {
-      inWrapper: true,
-      ignoreWidth: false,
-      ignoreHeight: false,
-      ignoreFonts: false,
-      breakPages: true,
-      ignoreLastRenderedPageBreak: false,
-      experimental: true,
-      useBase64URL: true,
-      renderHeaders: true,
-      renderFooters: true,
-      renderFootnotes: true,
-      renderEndnotes: true,
-    });
+    let renderedByPreview = false;
+
+    try {
+      await renderAsync(bytes.slice(0), host, undefined, {
+        inWrapper: true,
+        ignoreWidth: false,
+        ignoreHeight: false,
+        ignoreFonts: false,
+        breakPages: true,
+        ignoreLastRenderedPageBreak: false,
+        experimental: true,
+        useBase64URL: true,
+        renderHeaders: true,
+        renderFooters: true,
+        renderFootnotes: true,
+        renderEndnotes: true,
+        renderComments: false,
+      });
+      renderedByPreview = true;
+    } catch {
+      host.innerHTML = "";
+      onProgress?.("Menyesuaikan kompatibilitas struktur dokumen Word...", 24);
+      try {
+        await renderAsync(bytes.slice(0), host, undefined, {
+          inWrapper: true,
+          ignoreWidth: true,
+          ignoreHeight: true,
+          ignoreFonts: true,
+          breakPages: false,
+          ignoreLastRenderedPageBreak: true,
+          experimental: false,
+          useBase64URL: true,
+          renderHeaders: true,
+          renderFooters: true,
+          renderFootnotes: false,
+          renderEndnotes: false,
+          renderComments: false,
+          renderAltChunks: false,
+        });
+        renderedByPreview = true;
+      } catch {
+        renderedByPreview = false;
+      }
+    }
+
+    if (!renderedByPreview) {
+      // Fallback: extract full content (text, headings, lists, tables, and embedded images) via Mammoth
+      onProgress?.("Mengonversi isi & gambar dokumen Word dengan mode kompatibel...", 30);
+      const mammothRes = await mammoth.convertToHtml(
+        { arrayBuffer: bytes.slice(0) },
+        {
+          convertImage: mammoth.images.imgElement(async (image) => {
+            const b64 = await image.read("base64");
+            return { src: `data:${image.contentType};base64,${b64}` };
+          }),
+        }
+      );
+      return await htmlToPdfFidelity(wrapMammothHtmlForPdf(mammothRes.value), "a4", onProgress);
+    }
 
     await waitForAssets(host);
 
@@ -134,6 +214,40 @@ export async function wordToPdfFidelity(
       const rect = section.getBoundingClientRect();
       const widthPx = Math.max(100, Math.ceil(rect.width || section.offsetWidth || 794));
       const heightPx = Math.max(100, Math.ceil(rect.height || section.offsetHeight || 1123));
+
+      // If safe mode rendered a single tall continuous container, slice into A4 pages cleanly
+      const isTallContinuous = targets.length === 1 && heightPx > widthPx * 1.65;
+      if (isTallContinuous) {
+        const a4WidthPt = 595.28;
+        const a4HeightPt = 841.89;
+        const sliceH = Math.max(200, Math.floor((a4HeightPt / a4WidthPt) * widthPx));
+        const slices = Math.max(1, Math.ceil(heightPx / sliceH));
+        for (let s = 0; s < slices; s++) {
+          const srcY = s * sliceH;
+          const srcH = Math.min(sliceH, heightPx - srcY);
+          const safeScale = Math.min(2, Math.max(1, Math.sqrt(6_000_000 / Math.max(1, widthPx * srcH))));
+          const canvas = await html2canvas(section, {
+            scale: safeScale,
+            useCORS: true,
+            allowTaint: false,
+            backgroundColor: "#FFFFFF",
+            logging: false,
+            x: 0,
+            y: srcY,
+            width: widthPx,
+            height: srcH,
+            windowWidth: Math.max(1200, widthPx),
+            windowHeight: Math.min(heightPx, srcH + 120),
+          });
+          const drawH = (srcH * a4WidthPt) / widthPx;
+          doc.addPage([a4WidthPt, a4HeightPt], "portrait");
+          doc.addImage(canvas.toDataURL("image/jpeg", 0.95), "JPEG", 0, 0, a4WidthPt, drawH, undefined, "FAST");
+          canvas.width = 0;
+          canvas.height = 0;
+          if (s % 2 === 1) await new Promise((r) => setTimeout(r, 0));
+        }
+        continue;
+      }
 
       // Keep canvas safely inside browser pixel-area limits on giant pages or multi-MB docs
       const safeScale = Math.min(2, Math.max(1, Math.sqrt(8_000_000 / Math.max(1, widthPx * heightPx))));
@@ -537,7 +651,10 @@ export async function pdfToDocxFidelity(
           tableRows.push(
             new TableRow({
               children: rowItem.cells.map((cellSpans) => {
-                const maxPt = Math.max(...cellSpans.map((s) => s.fontSizePt));
+                const maxPt =
+                  cellSpans.length > 0
+                    ? Math.max(...cellSpans.map((s) => s.fontSizePt))
+                    : bodySize;
                 return new TableCell({
                   width: { size: Math.round(100 / targetCols), type: WidthType.PERCENTAGE },
                   borders: { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder },
@@ -545,15 +662,18 @@ export async function pdfToDocxFidelity(
                   children: [
                     new Paragraph({
                       spacing: { after: 20 },
-                      children: cellSpans.map(
-                        (s, idx) =>
-                          new TextRun({
-                            text: (idx > 0 ? " " : "") + s.str,
-                            bold: s.bold,
-                            italics: s.italic,
-                            size: Math.round(maxPt * 2),
-                          })
-                      ),
+                      children:
+                        cellSpans.length > 0
+                          ? cellSpans.map(
+                              (s, idx) =>
+                                new TextRun({
+                                  text: (idx > 0 ? " " : "") + s.str,
+                                  bold: s.bold,
+                                  italics: s.italic,
+                                  size: Math.round(maxPt * 2),
+                                })
+                            )
+                          : [new TextRun("")],
                     }),
                   ],
                 });

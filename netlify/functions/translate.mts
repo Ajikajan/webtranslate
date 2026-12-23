@@ -27,10 +27,13 @@ function getAiClient(apiKey: string): GoogleGenAI {
 }
 
 export default async (req: Request): Promise<Response> => {
+  if (req.method === "HEAD" || req.method === "GET") {
+    return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+  }
   if (req.method !== "POST") {
     return new Response(JSON.stringify({ error: "Metode tidak diizinkan." }), {
       status: 405,
-      headers: { ...JSON_HEADERS, Allow: "POST" },
+      headers: { ...JSON_HEADERS, Allow: "POST, HEAD, GET" },
     });
   }
 
@@ -111,7 +114,6 @@ export default async (req: Request): Promise<Response> => {
           model: GEMINI_MODEL,
           input: parsed.text,
           system_instruction: systemInstruction,
-          generation_config: { thinking_level: "minimal" },
           stream: true,
           store: false,
         });

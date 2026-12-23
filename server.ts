@@ -54,6 +54,14 @@ async function startServer() {
     res.json({ ok: true, service: "verbafile" });
   });
 
+  // Zero-token warm-up ping so connection is ready before typing finishes
+  app.head("/api/translate", (_req: Request, res: Response) => {
+    res.status(204).end();
+  });
+  app.get("/api/translate", (_req: Request, res: Response) => {
+    res.status(204).end();
+  });
+
   // Real-time streaming translation (SSE)
   app.post("/api/translate", async (req: Request, res: Response) => {
     const parsed = validateTranslatePayload(req.body);
@@ -90,7 +98,6 @@ async function startServer() {
         model: GEMINI_MODEL,
         input: parsed.text,
         system_instruction: systemInstruction,
-        generation_config: { thinking_level: "minimal" },
         stream: true,
         store: false,
       });

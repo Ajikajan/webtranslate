@@ -97,10 +97,10 @@ export function buildTranslateInstruction(
       : `Source: ${sourceLang}.`;
 
   if (detectMode) {
-    return `${srcPart} Target: ${targetLang}. ${toneGuide} Preserve line breaks, markdown, numbers, URLs, and code. No extra commentary.`;
+    return `${srcPart} Target: ${targetLang}. ${toneGuide} Return ONLY ONE single best translation—no alternatives, no dual options, no extra commentary. Preserve line breaks, markdown, numbers, URLs, and code.`;
   }
 
-  return `${srcPart} Translate into ${targetLang}. ${toneGuide} Preserve line breaks, formatting, lists, numbers, URLs, and placeholders. Output ONLY the translation.`;
+  return `${srcPart} Translate into ${targetLang}. ${toneGuide} Return ONLY ONE single best translation—never output alternatives, multiple options, slash-separated variants, or notes. Preserve line breaks, formatting, lists, numbers, URLs, and placeholders.`;
 }
 
 export function buildOcrPrompt(

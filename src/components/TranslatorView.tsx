@@ -12,8 +12,6 @@ import {
   Bookmark,
   Download,
   Loader2,
-  Plus,
-  X,
   ArrowRight,
   Camera,
   FileText,
@@ -80,8 +78,6 @@ export default function TranslatorView({
 }: TranslatorViewProps) {
   const [sourceLang, setSourceLang] = useState(initialState?.sourceLang || "auto");
   const [targetLang, setTargetLang] = useState(initialState?.targetLang || "en");
-  const [extraTargets, setExtraTargets] = useState<string[]>([]);
-  const [extraOutputs, setExtraOutputs] = useState<Record<string, { text: string; loading: boolean; error: string }>>({});
   const [tone, setTone] = useState<ToneKey>(initialState?.tone || "natural");
   const [sourceText, setSourceText] = useState(initialState?.sourceText || "");
   const [translatedText, setTranslatedText] = useState(initialState?.translatedText || "");
@@ -97,11 +93,19 @@ export default function TranslatorView({
   const [mode, setMode] = useState<"text" | "scan">("text");
 
   const abortRef = useRef<AbortController | null>(null);
-  const extraAbortRefs = useRef<Record<string, AbortController>>({});
   const docInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const lastTranslatedRef = useRef<string>("");
   const translationCacheRef = useRef<Map<string, string>>(new Map());
+  const warmedUpRef = useRef(false);
+
+  const warmUpTranslateEndpoint = useCallback(() => {
+    if (warmedUpRef.current) return;
+    warmedUpRef.current = true;
+    void fetch("/api/translate", { method: "HEAD" }).catch(() => {
+      warmedUpRef.current = false;
+    });
+  }, []);
 
   // Sync if user re-opens a history entry
   useEffect(() => {
@@ -208,56 +212,7 @@ export default function TranslatorView({
       if (!text) {
         setTranslatedText("");
         setErrorMsg("");
-        setExtraOutputs({});
         return;
-      }
-
-      // Fire extra comparison targets in true parallel alongside main target
-      for (const extraTgt of extraTargets) {
-        const extraKey = `${src}|${extraTgt}|${selectedTone}|${text}`;
-        const cachedExtra = translationCacheRef.current.get(extraKey);
-        extraAbortRefs.current[extraTgt]?.abort();
-
-        if (cachedExtra !== undefined) {
-          setExtraOutputs((prev) => ({
-            ...prev,
-            [extraTgt]: { text: cachedExtra, loading: false, error: "" },
-          }));
-          continue;
-        }
-
-        const extraCtrl = new AbortController();
-        extraAbortRefs.current[extraTgt] = extraCtrl;
-
-        setExtraOutputs((prev) => ({
-          ...prev,
-          [extraTgt]: { text: "", loading: true, error: "" },
-        }));
-
-        streamSingleTranslation(text, src, extraTgt, selectedTone, extraCtrl.signal, (partial) => {
-          setExtraOutputs((prev) => ({
-            ...prev,
-            [extraTgt]: { text: partial, loading: true, error: "" },
-          }));
-        })
-          .then((finalText) => {
-            if (finalText) setCachedTranslation(extraKey, finalText);
-            setExtraOutputs((prev) => ({
-              ...prev,
-              [extraTgt]: { text: finalText, loading: false, error: "" },
-            }));
-          })
-          .catch((err) => {
-            if ((err as { name?: string })?.name === "AbortError") return;
-            setExtraOutputs((prev) => ({
-              ...prev,
-              [extraTgt]: {
-                text: "",
-                loading: false,
-                error: err instanceof Error ? err.message : "Gagal menerjemahkan.",
-              },
-            }));
-          });
       }
 
       const mainKey = `${src}|${tgt}|${selectedTone}|${text}`;
@@ -299,10 +254,10 @@ export default function TranslatorView({
         if (abortRef.current === controller) setIsTranslating(false);
       }
     },
-    [sourceText, sourceLang, targetLang, tone, extraTargets, streamSingleTranslation, setCachedTranslation]
+    [sourceText, sourceLang, targetLang, tone, streamSingleTranslation, setCachedTranslation]
   );
 
-  // Realtime debounced translation (faster 200ms response for short phrases, immediate on cache hit)
+  // Realtime debounced translation (300ms avoids canceling mid-word requests; cache hits are instant)
   useEffect(() => {
     if (!realtimeEnabled) return;
     const trimmed = sourceText.trim();
@@ -314,25 +269,24 @@ export default function TranslatorView({
       return;
     }
     const key = `${sourceLang}|${targetLang}|${tone}|${trimmed}`;
-    if (key === lastTranslatedRef.current && extraTargets.length === 0) return;
+    if (key === lastTranslatedRef.current) return;
 
-    if (translationCacheRef.current.has(key) && extraTargets.length === 0) {
+    if (translationCacheRef.current.has(key)) {
       runTranslate(trimmed, sourceLang, targetLang, tone);
       return;
     }
 
-    const delayMs = trimmed.length <= 200 ? 200 : 320;
+    const delayMs = trimmed.length <= 200 ? 300 : 400;
     const timer = window.setTimeout(() => {
       runTranslate(trimmed, sourceLang, targetLang, tone);
     }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [sourceText, sourceLang, targetLang, tone, realtimeEnabled, extraTargets, runTranslate]);
+  }, [sourceText, sourceLang, targetLang, tone, realtimeEnabled, runTranslate]);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      Object.values(extraAbortRefs.current).forEach((c) => c.abort());
       window.speechSynthesis?.cancel();
       recognitionRef.current?.stop();
     };
@@ -461,23 +415,6 @@ export default function TranslatorView({
     }
   };
 
-  const handleAddExtraTarget = () => {
-    if (extraTargets.length >= 2) return;
-    const defaults = ["ja", "ar", "ko", "fr", "de"].filter((c) => c !== targetLang && !extraTargets.includes(c));
-    const next = defaults[0] || "es";
-    setExtraTargets((prev) => [...prev, next]);
-  };
-
-  const handleRemoveExtraTarget = (code: string) => {
-    extraAbortRefs.current[code]?.abort();
-    setExtraTargets((prev) => prev.filter((c) => c !== code));
-    setExtraOutputs((prev) => {
-      const copy = { ...prev };
-      delete copy[code];
-      return copy;
-    });
-  };
-
   const sourceRtl = Boolean(findLanguageByCode(sourceLang)?.rtl);
   const targetRtl = Boolean(findLanguageByCode(targetLang)?.rtl);
   const wordCount = sourceText.trim() ? sourceText.trim().split(/\s+/).length : 0;
@@ -571,27 +508,15 @@ export default function TranslatorView({
         </div>
 
         {mode === "text" && (
-          <div className="flex items-center gap-4">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer select-none whitespace-nowrap">
-              <input
-                type="checkbox"
-                checked={realtimeEnabled}
-                onChange={(e) => setRealtimeEnabled(e.target.checked)}
-                className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
-              />
-              Terjemah Otomatis
-            </label>
-
-            <button
-              type="button"
-              onClick={handleAddExtraTarget}
-              disabled={extraTargets.length >= 2}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Bandingkan Bahasa
-            </button>
-          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer select-none whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={realtimeEnabled}
+              onChange={(e) => setRealtimeEnabled(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+            />
+            Terjemah Otomatis
+          </label>
         )}
       </div>
 
@@ -652,6 +577,7 @@ export default function TranslatorView({
           <div className="flex flex-col min-h-[270px] sm:min-h-[300px] border-b md:border-b-0 border-slate-200">
             <textarea
               value={sourceText}
+              onFocus={warmUpTranslateEndpoint}
               onChange={(e) => setSourceText(e.target.value)}
               dir={sourceRtl ? "rtl" : "ltr"}
               placeholder="Ketik, tempel teks, gunakan mikrofon, atau unggah dokumen PDF / Word untuk diterjemahkan..."
@@ -721,7 +647,6 @@ export default function TranslatorView({
                       abortRef.current?.abort();
                       setSourceText("");
                       setTranslatedText("");
-                      setExtraOutputs({});
                       setErrorMsg("");
                     }}
                     aria-label="Hapus teks sumber"
@@ -881,70 +806,6 @@ export default function TranslatorView({
           </div>
         </div>
       </div>
-
-      {/* Multi-language comparison panels */}
-      {extraTargets.length > 0 && (
-        <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-          {extraTargets.map((code, idx) => {
-            const out = extraOutputs[code];
-            const isRtl = Boolean(findLanguageByCode(code)?.rtl);
-            return (
-              <div key={`${code}-${idx}`} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
-                <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-100">
-                  <LanguagePicker
-                    label={`Bahasa tambahan ${idx + 1}`}
-                    value={code}
-                    onChange={(nextCode) => {
-                      if (nextCode === code) return;
-                      setExtraTargets((prev) => prev.map((c, i) => (i === idx ? nextCode : c)));
-                    }}
-                  />
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(`extra-${code}`, out?.text || "")}
-                      disabled={!out?.text}
-                      aria-label={`Salin terjemahan ${resolveLanguageDisplay(code)}`}
-                      className="p-1.5 text-slate-400 hover:text-slate-900 rounded-md disabled:opacity-30"
-                    >
-                      {copiedKey === `extra-${code}` ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveExtraTarget(code)}
-                      aria-label={`Tutup panel ${resolveLanguageDisplay(code)}`}
-                      className="p-1.5 text-slate-400 hover:text-red-600 rounded-md"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div
-                  dir={isRtl ? "rtl" : "ltr"}
-                  className="p-4 text-sm leading-relaxed text-slate-800 min-h-[110px] whitespace-pre-wrap"
-                >
-                  {out?.error ? (
-                    <span className="text-red-600">{out.error}</span>
-                  ) : out?.text ? (
-                    out.text
-                  ) : out?.loading ? (
-                    <span className="text-slate-400 inline-flex items-center gap-2">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Menerjemahkan...
-                    </span>
-                  ) : (
-                    <span className="text-slate-400">Ketik teks untuk melihat perbandingan...</span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
 
       {/* Sample quick-start phrases */}
       <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">

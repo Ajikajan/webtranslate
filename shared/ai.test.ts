@@ -91,6 +91,7 @@ test("instruction and OCR prompt builders preserve expected rules", () => {
   assert.match(instr, /Auto-detect/);
   assert.match(instr, /Jepang/);
   assert.match(instr, /formal/);
+  assert.match(instr, /ONE single best translation/);
 
   const ocr = buildOcrPrompt("markdown", "Indonesia");
   assert.match(ocr, /Markdown/);
